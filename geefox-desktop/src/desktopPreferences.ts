@@ -19,7 +19,7 @@ export interface DesktopGeneralSettings {
 }
 
 const GENERAL_SETTINGS_KEY = "desktop.general";
-const MIGRATION_NOTICE_KEY = "geefox.desktop.data-migration";
+const MIGRATION_NOTICE_KEY = "dscrawler.desktop.data-migration";
 
 export function rememberDataMigration(result: { dataDir: string; warning?: string }) {
   try { sessionStorage.setItem(MIGRATION_NOTICE_KEY, JSON.stringify(result)); }

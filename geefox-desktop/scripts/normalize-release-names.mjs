@@ -13,10 +13,10 @@ if (dirFlagIndex !== -1 && args[dirFlagIndex + 1]) {
 }
 
 const RENAMES = [
-  [/^GeeFox-Desktop-(.+)-macOS-arm64\.(dmg(?:\.blockmap)?)$/, "GeeFox-Desktop-$1-macOS-AppleSilicon-arm64.$2"],
-  [/^GeeFox-Desktop-(.+)-macOS-x64\.(dmg(?:\.blockmap)?)$/, "GeeFox-Desktop-$1-macOS-Intel-x64.$2"],
-  [/^GeeFox-Desktop-(.+)-Linux-x86_64\.AppImage$/, "GeeFox-Desktop-$1-Linux-x64.AppImage"],
-  [/^GeeFox-Desktop-(.+)-Linux-amd64\.deb$/, "GeeFox-Desktop-$1-Linux-x64.deb"],
+  [/^DsCrawler-Desktop-(.+)-macOS-arm64\.(dmg(?:\.blockmap)?)$/, "DsCrawler-Desktop-$1-macOS-AppleSilicon-arm64.$2"],
+  [/^DsCrawler-Desktop-(.+)-macOS-x64\.(dmg(?:\.blockmap)?)$/, "DsCrawler-Desktop-$1-macOS-Intel-x64.$2"],
+  [/^DsCrawler-Desktop-(.+)-Linux-x86_64\.AppImage$/, "DsCrawler-Desktop-$1-Linux-x64.AppImage"],
+  [/^DsCrawler-Desktop-(.+)-Linux-amd64\.deb$/, "DsCrawler-Desktop-$1-Linux-x64.deb"],
 ];
 
 if (!fs.existsSync(releaseDir)) {

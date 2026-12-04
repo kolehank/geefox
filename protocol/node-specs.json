@@ -1904,7 +1904,7 @@
       "outputHandles": [{ "id": "out", "label": "已发送" }],
       "defaultConfig": {
         "profileId": "",
-        "title": "GeeFox 采集通知",
+        "title": "DsCrawler 采集通知",
         "content": "",
         "format": "markdown",
         "atAll": false,

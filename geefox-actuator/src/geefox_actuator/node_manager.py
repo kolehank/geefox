@@ -47,7 +47,7 @@ def _dpapi_protect(plaintext: bytes) -> bytes | None:
         in_blob = _DataBlob(len(plaintext), buf)
         out_blob = _DataBlob()
         # CRYPTPROTECT_UI_FORBIDDEN = 0x1
-        if not crypt32.CryptProtectData(ctypes.byref(in_blob), "GeeFoxNodeSecret", None, None, None, 0x1, ctypes.byref(out_blob)):
+        if not crypt32.CryptProtectData(ctypes.byref(in_blob), "DsCrawlerNodeSecret", None, None, None, 0x1, ctypes.byref(out_blob)):
             return None
         try:
             return ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -95,10 +95,10 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
     {
         "id": "builtin.core",
         "name": "基础节点包",
-        "description": "GeeFox 内置核心节点套件：包含浏览器控制、智能点击、结构化提取、分支循环、异常捕获、人工介入、文本正则与集合运算。",
+        "description": "DsCrawler 内置核心节点套件：包含浏览器控制、智能点击、结构化提取、分支循环、异常捕获、人工介入、文本正则与集合运算。",
         "version": "1.0.0",
         "source": "builtin",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "Blocks",
         "themeColor": "#4f7cff",
         "removable": False,
@@ -117,7 +117,7 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "description": "脱离浏览器直连 HTTP API（支持继承会话 Cookie 与上传产物），以及飞书 / 钉钉 / 企业微信 / Webhook / 邮件消息通知。",
         "version": "1.0.0",
         "source": "builtin_extension",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "Send",
         "themeColor": "#0ea5e9",
         "removable": False,
@@ -136,7 +136,7 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "description": "支持 Redis / Valkey / Memcached 与内置本地 SQLite TTL 缓存，提供批量增量去重 (filterNew)、并发占位与过期时间控制。",
         "version": "1.0.0",
         "source": "builtin_extension",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "DatabaseZap",
         "themeColor": "#f59e0b",
         "removable": False,
@@ -155,7 +155,7 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "description": "支持 PDF / Excel / Word / HTML / RSS 零浏览器解析、大模型文本与多模态推理，以及通用文档 OCR HTTP 接口识别。",
         "version": "1.0.0",
         "source": "builtin_extension",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "BrainCircuit",
         "themeColor": "#8b5cf6",
         "removable": False,
@@ -174,7 +174,7 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "description": "目录作用域安全读写本地文件、SQLite / PostgreSQL / MySQL 增量入库，以及高敏授权后的受控本地命令行执行。",
         "version": "1.0.0",
         "source": "builtin_extension",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "HardDrive",
         "themeColor": "#ec4899",
         "removable": False,
@@ -193,7 +193,7 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "description": "深度集成开源 CloakBrowser C++ 指纹对抗、IPGEO/WebRTC 对齐、轻量化命名档案库 (Profile Vault) 及环境自检探针（需先安装并手动切换至 CloakBrowser 引擎）。",
         "version": "1.0.0",
         "source": "builtin_extension",
-        "author": "GeeFox",
+        "author": "DsCrawler",
         "icon": "ShieldCheck",
         "themeColor": "#10b981",
         "removable": False,
@@ -757,7 +757,7 @@ class NodeManagerStore:
 
     @staticmethod
     def _detect_default_cloakbrowser_installed() -> bool:
-        override = os.getenv("GEEFOX_CLOAKBROWSER_INSTALLED")
+        override = os.getenv("DSCRAWLER_CLOAKBROWSER_INSTALLED")
         if override is not None and override.strip() != "":
             return override.strip().lower() in ("1", "true", "yes", "on")
         home = Path.home()
@@ -765,7 +765,7 @@ class NodeManagerStore:
         exe_names = ("chrome.exe", "chromium.exe", "cloakbrowser.exe") if sys.platform == "win32" else ("chrome", "chromium", "cloakbrowser")
         if sys.platform == "darwin":
             exe_names += ("Chromium.app/Contents/MacOS/Chromium",)
-        env_bin = os.environ.get("GEEFOX_CLOAKBROWSER_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH")
+        env_bin = os.environ.get("DSCRAWLER_CLOAKBROWSER_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH")
         if env_bin and Path(env_bin).expanduser().is_file():
             return True
         cloak_dirs = [
@@ -1017,7 +1017,7 @@ class NodeManagerStore:
 
     def read_agent_llm_settings(self) -> dict[str, Any]:
         candidates: list[Path] = []
-        env_path = os.getenv("GEEFOX_AGENT_CONFIG_PATH")
+        env_path = os.getenv("DSCRAWLER_AGENT_CONFIG_PATH")
         if env_path:
             candidates.append(Path(env_path))
         candidates.append(self.data_dir / ".geefox-agent-settings.json")
@@ -1033,10 +1033,10 @@ class NodeManagerStore:
                 except (OSError, ValueError):
                     continue
         return {
-            "baseUrl": str(file_cfg.get("baseUrl") or os.getenv("GEEFOX_LLM_BASE_URL", "https://api.openai.com/v1")),
-            "apiKey": str(file_cfg.get("apiKey") or os.getenv("GEEFOX_LLM_API_KEY") or os.getenv("OPENAI_API_KEY", "")),
-            "model": str(file_cfg.get("model") or os.getenv("GEEFOX_LLM_MODEL", "gpt-4o")),
-            "temperature": float(file_cfg.get("temperature") if file_cfg.get("temperature") is not None else os.getenv("GEEFOX_LLM_TEMPERATURE", "0.2")),
+            "baseUrl": str(file_cfg.get("baseUrl") or os.getenv("DSCRAWLER_LLM_BASE_URL", "https://api.openai.com/v1")),
+            "apiKey": str(file_cfg.get("apiKey") or os.getenv("DSCRAWLER_LLM_API_KEY") or os.getenv("OPENAI_API_KEY", "")),
+            "model": str(file_cfg.get("model") or os.getenv("DSCRAWLER_LLM_MODEL", "gpt-4o")),
+            "temperature": float(file_cfg.get("temperature") if file_cfg.get("temperature") is not None else os.getenv("DSCRAWLER_LLM_TEMPERATURE", "0.2")),
         }
 
     # ------------------------------------------------------------------

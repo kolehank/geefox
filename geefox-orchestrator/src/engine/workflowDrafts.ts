@@ -2,7 +2,7 @@ import { getLocale, t } from "@/i18n";
 import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 import { NODE_SPEC_MAP, type GFlowWorkflow } from "@/protocol/types";
 
-const STORAGE_KEY = "geefox.workflow-drafts.v1";
+const STORAGE_KEY = "dscrawler.workflow-drafts.v1";
 
 export interface WorkflowDraft {
   workflow: GFlowWorkflow;
@@ -42,7 +42,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function parseWorkflow(value: unknown): GFlowWorkflow {
   if (!isObject(value) || typeof value.id !== "string" || !value.id || typeof value.name !== "string"
     || value.version !== "1.0" || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
-    throw new Error(t("请选择 GeeFox 1.0 工作流 JSON。"));
+    throw new Error(t("请选择 DsCrawler 1.0 工作流 JSON。"));
   }
   const parents = new Map<string, string | null>();
   for (const node of value.nodes) {
@@ -77,7 +77,7 @@ export function parseWorkflow(value: unknown): GFlowWorkflow {
 }
 
 function readDrafts(): Drafts {
-  const raw = localStorage.getItem(STORAGE_KEY);
+  const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(STORAGE_KEY.replace("dscrawler", "geefox"));
   return raw ? JSON.parse(raw) as Drafts : { entries: [] };
 }
 

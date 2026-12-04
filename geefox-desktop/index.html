@@ -9,7 +9,7 @@
         var theme = null;
         var lang = null;
         try {
-          var raw = localStorage.getItem("geefox.appearance.desktop.general");
+          var raw = localStorage.getItem("dscrawler.appearance.desktop.general") ?? localStorage.getItem("geefox.appearance.desktop.general");
           if (raw) {
             var parsed = JSON.parse(raw);
             if (parsed && (parsed.theme === "dark" || parsed.theme === "light" || parsed.theme === "system")) {
@@ -36,7 +36,7 @@
         } catch (e) {}
         try {
           var sysTag = (params && params.get("sysLocale")) ||
-            (window.geefoxDesktop && window.geefoxDesktop.getSystemLocale && window.geefoxDesktop.getSystemLocale()) ||
+            (window.dsCrawlerDesktop && window.dsCrawlerDesktop.getSystemLocale && window.dsCrawlerDesktop.getSystemLocale()) ||
             (navigator.languages && navigator.languages[0]) ||
             navigator.language ||
             "zh-CN";
@@ -255,13 +255,13 @@
   <body>
     <div id="preboot-splash" role="status" aria-live="polite">
       <div class="preboot-winbar" id="preboot-winbar">
-        <button class="preboot-winbtn" type="button" title="最小化" aria-label="最小化窗口" onclick="window.geefoxDesktop?.minimize ? window.geefoxDesktop.minimize() : window.open('geefox://app/__win__/minimize')">
+        <button class="preboot-winbtn" type="button" title="最小化" aria-label="最小化窗口" onclick="window.dsCrawlerDesktop?.minimize ? window.dsCrawlerDesktop.minimize() : window.open('dscrawler://app/__win__/minimize')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
         </button>
-        <button class="preboot-winbtn" type="button" title="最大化 / 还原" aria-label="最大化或还原窗口" onclick="window.geefoxDesktop?.toggleMaximize ? window.geefoxDesktop.toggleMaximize() : window.open('geefox://app/__win__/toggle-maximize')">
+        <button class="preboot-winbtn" type="button" title="最大化 / 还原" aria-label="最大化或还原窗口" onclick="window.dsCrawlerDesktop?.toggleMaximize ? window.dsCrawlerDesktop.toggleMaximize() : window.open('dscrawler://app/__win__/toggle-maximize')">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
         </button>
-        <button class="preboot-winbtn preboot-winbtn-close" type="button" title="关闭" aria-label="关闭窗口" onclick="window.geefoxDesktop?.close ? window.geefoxDesktop.close() : window.open('geefox://app/__win__/close')">
+        <button class="preboot-winbtn preboot-winbtn-close" type="button" title="关闭" aria-label="关闭窗口" onclick="window.dsCrawlerDesktop?.close ? window.dsCrawlerDesktop.close() : window.open('dscrawler://app/__win__/close')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
@@ -294,9 +294,9 @@
       }
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
-          if (window.geefoxDesktop && window.geefoxDesktop.notifySplashPainted) {
-            window.geefoxDesktop.notifySplashPainted();
-          } else if (location.protocol === "geefox:") {
+          if (window.dsCrawlerDesktop && window.dsCrawlerDesktop.notifySplashPainted) {
+            window.dsCrawlerDesktop.notifySplashPainted();
+          } else if (location.protocol === "dscrawler:") {
             fetch("/__boot__/splash-painted", { method: "POST" }).catch(function () {});
           }
         });

@@ -44,7 +44,7 @@ async def _detect_desktop_schedules(actuator_url: str) -> bool:
             resp = await client.get(f"{actuator_url.rstrip('/')}/desktop/health")
             if resp.is_success:
                 data = resp.json()
-                return isinstance(data, dict) and data.get("service") == "geefox-desktop"
+                return isinstance(data, dict) and data.get("service") == "dscrawler-desktop"
     except Exception:
         pass
     return False
@@ -245,7 +245,7 @@ def build_agent_system_prompt(
     else:
         cloak_rules = ""
 
-    return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
+    return f"""你是 **DsCrawler Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
 {locale_hint}{workspace_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力规则（必须遵守）
@@ -331,7 +331,7 @@ class GeeFoxRuleAgent:
         if not active_cfg.apiKey.strip():
             yield {
                 "type": "error",
-                "content": "未配置大模型 API Key。请在右上角「模型设置」中填写 OpenAI-Compatible Base URL、API Key 与 Model（或设置环境变量 GEEFOX_LLM_API_KEY）。",
+                "content": "未配置大模型 API Key。请在右上角「模型设置」中填写 OpenAI-Compatible Base URL、API Key 与 Model（或设置环境变量 DSCRAWLER_LLM_API_KEY）。",
                 "timestamp": utc_now_iso(),
             }
             return

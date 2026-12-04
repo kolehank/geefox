@@ -450,7 +450,7 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
           const container = event.currentTarget.parentElement!;
-          const host = container.closest<HTMLElement>(".geefox-flow-node[draggable=true]");
+          const host = container.closest<HTMLElement>(".dscrawler-flow-node[draggable=true]");
           if (host) host.draggable = false;
           resize.current = { x: event.clientX, y: event.clientY, width: container.offsetWidth, height: container.offsetHeight,
             scale: container.getBoundingClientRect().width / container.offsetWidth || 1, draggable: host, ...getLimits() };

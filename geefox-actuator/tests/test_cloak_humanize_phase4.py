@@ -498,7 +498,7 @@ def test_cloak_human_action_gate2_silent_wait_and_all_actions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mgr = NodeManagerStore(tmp_path / "nm")
-    monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "1")
+    monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_INSTALLED", "1")
     mgr.set_package_enabled("builtin.cloakbrowser", True)
 
     async def _run() -> None:
@@ -592,7 +592,7 @@ def test_node_manager_registers_cloak_human_action_and_propagates_default_preset
     field = next(f for f in mgr.get_config_schema("builtin.cloakbrowser")["fields"] if f["key"] == "defaultHumanizePreset")
     assert field["label"] == "默认拟人交互强度"
 
-    monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "1")
+    monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_INSTALLED", "1")
     mgr.save_profile(
         "builtin.cloakbrowser",
         None,

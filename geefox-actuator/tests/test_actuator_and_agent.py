@@ -1770,7 +1770,7 @@ async def test_agent_scheduling_direct_create_guard_and_post_verified_proposal(m
 
         def do_GET(self):
             if self.path == "/desktop/health":
-                body = json.dumps({"status": "ok", "service": "geefox-desktop"}).encode("utf-8")
+                body = json.dumps({"status": "ok", "service": "dscrawler-desktop"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))

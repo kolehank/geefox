@@ -164,7 +164,7 @@ if (!dryRun && process.platform !== "win32") {
 
 if (!dryRun) fs.mkdirSync(build, { recursive: true });
 const exportDir = dryRun
-  ? fs.mkdtempSync(path.join(os.tmpdir(), "geefox-win-python-dry-"))
+  ? fs.mkdtempSync(path.join(os.tmpdir(), "dscrawler-win-python-dry-"))
   : fs.mkdtempSync(path.join(build, "python-export-"));
 
 try {

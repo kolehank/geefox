@@ -26,17 +26,17 @@ import { syncLocaleFromEnvironment, useLocale } from "@/i18n";
 import type { InitialBootstrapPayload } from "./boot";
 
 // Resolve the owned Actuator port per connection, including when the service restarts.
-if (typeof window !== "undefined" && (window.location.protocol === "geefox:" || window.location.protocol === "file:")) {
+if (typeof window !== "undefined" && (window.location.protocol === "dscrawler:" || window.location.protocol === "file:")) {
   const OriginalWebSocket = window.WebSocket;
   class ProxiedWebSocket extends OriginalWebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       const raw = String(url);
       let rewritten = raw;
       if (raw.includes("/ws/actuator/")) {
-        const port = window.geefoxDesktop?.getBackendPort?.() ?? 0;
+        const port = window.dsCrawlerDesktop?.getBackendPort?.() ?? 0;
         rewritten = `ws://127.0.0.1:${port}/ws/${raw.split("/ws/actuator/")[1]}`;
       } else if (raw.includes("/ws/preview/")) {
-        const port = window.geefoxDesktop?.getBackendPort?.() ?? 0;
+        const port = window.dsCrawlerDesktop?.getBackendPort?.() ?? 0;
         rewritten = `ws://127.0.0.1:${port}/ws/preview/${raw.split("/ws/preview/")[1]}`;
       }
       super(rewritten, protocols);

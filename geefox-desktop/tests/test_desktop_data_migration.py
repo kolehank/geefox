@@ -87,4 +87,4 @@ def test_copy_failure_keeps_the_source_and_the_empty_target(tmp_path: Path, monk
     assert (source / data_migration.DATABASE).is_file()
     assert not (user_data / data_migration.LOCATION_FILE).exists()
     assert not any(target.iterdir())
-    assert not list(tmp_path.glob(".geefox-migration-*"))
+    assert not list(tmp_path.glob(".dscrawler-migration-*"))

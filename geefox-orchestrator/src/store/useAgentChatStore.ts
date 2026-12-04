@@ -176,7 +176,8 @@ export interface AgentThreadRecord extends AgentThreadSummary {
   messages: AgentFeedItem[];
 }
 
-const LOCAL_PREFIX = "geefox_agent_threads_v1:";
+const LOCAL_PREFIX = "dscrawler_agent_threads_v1:";
+const LEGACY_LOCAL_PREFIX = "geefox_agent_threads_v1:";
 const BROWSER_TOOLS = new Set(["actuator_recon_page", "actuator_interact_and_recon", "actuator_test_locator"]);
 
 function threadKey(workflowId: string, threadId: string) {
@@ -216,7 +217,7 @@ function derivePreview(messages: AgentFeedItem[]): string {
 
 function readLocalThreads(workflowId: string): AgentThreadRecord[] {
   try {
-    const raw = localStorage.getItem(LOCAL_PREFIX + workflowId);
+    const raw = localStorage.getItem(LOCAL_PREFIX + workflowId) ?? localStorage.getItem(LEGACY_LOCAL_PREFIX + workflowId);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -308,7 +309,7 @@ async function persistRemoteThread(thread: AgentThreadRecord): Promise<AgentThre
 
 function emitAgentWorkflowUpdated(workflow: GFlowWorkflow, immediate = false) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("geefox:agent-workflow-updated", {
+  window.dispatchEvent(new CustomEvent("dscrawler:agent-workflow-updated", {
     detail: { workflow, immediate },
   }));
 }
@@ -854,7 +855,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
       });
 
       if (!resp.ok || !resp.body) {
-        throw new Error(t("Agent HTTP {status} — 请确认 geefox-agent (:8766) 已启动", { status: resp.status }));
+        throw new Error(t("Agent HTTP {status} — 请确认 dscrawler-agent (:8766) 已启动", { status: resp.status }));
       }
 
       let receivedTerminal = false;
@@ -989,7 +990,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         }
         if (evt.type === "error") finalStatus = "error";
         if (evt.type === "schedule_action" && evt.payload?.action === "created") {
-          window.dispatchEvent(new CustomEvent("geefox:schedules-changed", { detail: evt.payload }));
+          window.dispatchEvent(new CustomEvent("dscrawler:schedules-changed", { detail: evt.payload }));
         }
         if (evt.type === "done" || evt.type === "error") receivedTerminal = true;
         receiveEvent(evt);

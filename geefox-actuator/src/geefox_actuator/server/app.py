@@ -1,4 +1,4 @@
-"""FastAPI + WebSocket/SSE service for GeeFox Actuator (default port 8765)."""
+"""FastAPI + WebSocket/SSE service for DsCrawler Actuator (default port 8765)."""
 
 from __future__ import annotations
 
@@ -271,7 +271,7 @@ def create_actuator_app(
             yield session
 
     app = FastAPI(
-        title="GeeFox Actuator API",
+        title="DsCrawler Actuator API",
         version="0.1.0",
         lifespan=lifespan,
     )
@@ -291,7 +291,7 @@ def create_actuator_app(
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "service": "geefox-actuator",
+            "service": "dscrawler-actuator",
             "activeSessions": list(hub.sessions.keys()),
         }
 

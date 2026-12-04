@@ -1,6 +1,6 @@
-appId: com.geefox.desktop
-productName: GeeFox Desktop
-copyright: Copyright © 2026 Yansong Zhu (朱岩松)
+appId: com.dscrawler.desktop
+productName: DsCrawler
+copyright: Copyright © 2026 DsCrawler Project
 asar: true
 afterPack: ./scripts/after-pack.mjs
 
@@ -57,7 +57,7 @@ win:
       arch:
         - x64
         - arm64
-  artifactName: "GeeFox-Desktop-${version}-Windows-${arch}.${ext}"
+  artifactName: "DsCrawler-Desktop-${version}-Windows-${arch}.${ext}"
 
 nsis:
   oneClick: false
@@ -65,9 +65,9 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: "GeeFox Desktop"
+  shortcutName: "DsCrawler"
   include: build/installer.nsh
-  artifactName: "GeeFox-Desktop-${version}-Windows-${arch}.${ext}"
+  artifactName: "DsCrawler-Desktop-${version}-Windows-${arch}.${ext}"
 
 mac:
   icon: build/icon.png
@@ -88,13 +88,13 @@ mac:
       arch:
         - arm64
         - x64
-  artifactName: "GeeFox-Desktop-${version}-macOS-${arch}.${ext}"
+  artifactName: "DsCrawler-Desktop-${version}-macOS-${arch}.${ext}"
 
 linux:
   icon: build/icon.png
   category: Development
-  maintainer: "geefox.org <feedback@geefox.org>"
-  vendor: "geefox.org"
+  maintainer: "DsCrawler <dev@dscrawler.local>"
+  vendor: "DsCrawler"
   synopsis: "Visual Crawler"
   description: "Visual Crawler"
   extraResources:
@@ -113,4 +113,4 @@ linux:
       arch:
         - x64
         - arm64
-  artifactName: "GeeFox-Desktop-${version}-Linux-${arch}.${ext}"
+  artifactName: "DsCrawler-Desktop-${version}-Linux-${arch}.${ext}"

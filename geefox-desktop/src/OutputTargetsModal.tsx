@@ -48,7 +48,7 @@ function defaultConfigForKind(kind: OutputTargetKind): Record<string, any> {
         ssl: false,
         exchange: "",
         routingKey: "",
-        queue: "geefox_records",
+        queue: "dscrawler_records",
         persistent: true,
       };
     case "redis_stream":
@@ -60,7 +60,7 @@ function defaultConfigForKind(kind: OutputTargetKind): Record<string, any> {
         password: "",
         clearPassword: false,
         ssl: false,
-        streamKey: "geefox:records",
+        streamKey: "dscrawler:records",
         maxLen: "",
       };
     case "webhook":
@@ -149,7 +149,7 @@ export function OutputTargetsModal({
     const data = await resp.json();
     const list: OutputTargetProfile[] = Array.isArray(data?.targets) ? data.targets : [];
     onTargetsChange(list);
-    window.dispatchEvent(new Event("geefox:output-targets-updated"));
+    window.dispatchEvent(new Event("dscrawler:output-targets-updated"));
     return list;
   };
 
@@ -451,7 +451,7 @@ export function OutputTargetsModal({
                       <label>{t("默认 Topic (可选)")}</label>
                       <input
                         className="desktop-field-input"
-                        placeholder="geefox_records"
+                        placeholder="dscrawler_records"
                         value={draftCfg.topic ?? ""}
                         onChange={(e) => setDraftCfg((c) => ({ ...c, topic: e.target.value }))}
                       />
@@ -712,7 +712,7 @@ export function OutputTargetsModal({
                     <input
                       id="connector-webhook-url"
                       className="desktop-field-input"
-                      placeholder="https://your-service.example.com/geefox-hook"
+                      placeholder="https://your-service.example.com/dscrawler-hook"
                       value={draftCfg.url ?? ""}
                       onChange={(e) => setDraftCfg((c) => ({ ...c, url: e.target.value }))}
                     />

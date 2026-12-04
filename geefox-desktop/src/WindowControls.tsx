@@ -4,7 +4,7 @@ import { useI18n, type LanguagePreference } from "@/i18n";
 
 declare global {
   interface Window {
-    geefoxDesktop?: {
+    dsCrawlerDesktop?: {
       isElectron?: boolean;
       platform?: string;
       getBackendPort?: () => number;
@@ -42,20 +42,20 @@ declare global {
 
 function isElectronEnv(): boolean {
   if (typeof window === "undefined") return false;
-  if (window.geefoxDesktop?.isElectron) return true;
-  if (window.location.protocol === "geefox:" || window.location.protocol === "file:") return true;
+  if (window.dsCrawlerDesktop?.isElectron) return true;
+  if (window.location.protocol === "dscrawler:" || window.location.protocol === "file:") return true;
   return typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
 }
 
 function sendWindowCommand(action: "minimize" | "toggle-maximize" | "close") {
-  const bridge = window.geefoxDesktop;
+  const bridge = window.dsCrawlerDesktop;
   if (bridge?.isElectron) {
     if (action === "minimize") bridge.minimize?.();
     else if (action === "toggle-maximize") bridge.toggleMaximize?.();
     else if (action === "close") bridge.close?.();
     return;
   }
-  window.open(`geefox://app/__win__/${action}`);
+  window.open(`dscrawler://app/__win__/${action}`);
 }
 
 export function WindowControls() {

@@ -1,12 +1,12 @@
 !ifndef BUILD_UNINSTALLER
   ; Hook PAGE_INSTALL_MODE leave so fresh installs default to D:\Program Files\<App>
   ; when D:\ is an accessible fixed local drive, falling back to electron-builder's C: default otherwise.
-  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE geefoxInstallModePageLeave
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE dscrawlerInstallModePageLeave
 
   !macro customHeader
-    Var geefoxDefaultDirApplied
+    Var dscrawlerDefaultDirApplied
 
-    Function geefoxApplyPreferredInstallDir
+    Function dscrawlerApplyPreferredInstallDir
       Push $0
       Push $1
 
@@ -43,16 +43,16 @@
       Pop $0
     FunctionEnd
 
-    Function geefoxInstallModePageLeave
-      StrCpy $geefoxDefaultDirApplied "1"
-      Call geefoxApplyPreferredInstallDir
+    Function dscrawlerInstallModePageLeave
+      StrCpy $dscrawlerDefaultDirApplied "1"
+      Call dscrawlerApplyPreferredInstallDir
     FunctionEnd
 
     ; Covers paths that skip PAGE_INSTALL_MODE (e.g. UAC-elevated AllUsers inner process, /allusers, /currentuser).
     Function .onVerifyInstDir
-      ${If} $geefoxDefaultDirApplied != "1"
-        StrCpy $geefoxDefaultDirApplied "1"
-        Call geefoxApplyPreferredInstallDir
+      ${If} $dscrawlerDefaultDirApplied != "1"
+        StrCpy $dscrawlerDefaultDirApplied "1"
+        Call dscrawlerApplyPreferredInstallDir
         Push $0
         Push $1
         FindWindow $0 "#32770" "" $HWNDPARENT
@@ -67,6 +67,6 @@
   !macroend
 
   !macro customInit
-    Call geefoxApplyPreferredInstallDir
+    Call dscrawlerApplyPreferredInstallDir
   !macroend
 !endif

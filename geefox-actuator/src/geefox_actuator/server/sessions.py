@@ -44,8 +44,8 @@ class SessionHub:
         self.step_histories: dict[str, StepHistory] = {}
         self.ws_subscribers: dict[str, set[WebSocket]] = {}
         self.activity: dict[str, SessionActivity] = {}
-        self.idle_seconds = float(os.getenv("GEEFOX_BROWSER_IDLE_SECONDS", "900"))
-        self.disconnect_seconds = float(os.getenv("GEEFOX_BROWSER_DISCONNECT_SECONDS", "90"))
+        self.idle_seconds = float(os.getenv("DSCRAWLER_BROWSER_IDLE_SECONDS", "900"))
+        self.disconnect_seconds = float(os.getenv("DSCRAWLER_BROWSER_DISCONNECT_SECONDS", "90"))
         self.lock = asyncio.Lock()
         self.closing: set[asyncio.Task] = set()
 

@@ -364,7 +364,7 @@ SCHEDULE_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "agent_create_schedule",
             "description": (
-                "Create and immediately enable a scheduled task dispatch rule in GeeFox Desktop for the current workflow. "
+                "Create and immediately enable a scheduled task dispatch rule in DsCrawler Desktop for the current workflow. "
                 "Use this AFTER dry-run and output review pass when the user ALREADY explicitly specified a schedule time, "
                 "interval, time window, or Cron cadence in conversation."
             ),
@@ -447,7 +447,7 @@ PROXY_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "agent_list_proxies",
-            "description": "Query configured proxy network profiles from GeeFox Desktop (passwords stripped).",
+            "description": "Query configured proxy network profiles from DsCrawler Desktop (passwords stripped).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -502,7 +502,7 @@ _NETWORK_BLOCK_MARKERS = (
 
 
 class ActuatorToolkit:
-    """Executes Agent tools against a remote or in-process GeeFox Actuator session."""
+    """Executes Agent tools against a remote or in-process DsCrawler Actuator session."""
 
     def __init__(
         self,

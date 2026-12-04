@@ -513,7 +513,7 @@ class GeoIpDbManager:
                 "message": "正在连接离线 GeoIP 数据库下载源...",
                 "error": None,
             }
-            url = str(download_url or os.environ.get("GEEFOX_GEOIP_DB_URL") or GEOIP_DB_URL).strip()
+            url = str(download_url or os.environ.get("DSCRAWLER_GEOIP_DB_URL") or GEOIP_DB_URL).strip()
             worker = threading.Thread(
                 target=self._run_download,
                 args=(cancel_event, url),
@@ -569,7 +569,7 @@ class GeoIpDbManager:
                 url,
                 follow_redirects=True,
                 timeout=httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0),
-                headers={"User-Agent": "geefox-desktop"},
+                headers={"User-Agent": "dscrawler-desktop"},
                 trust_env=_trust_env_for_url(url),
             ) as resp:
                 resp.raise_for_status()

@@ -197,7 +197,7 @@ function buildTargetBundle(target, requirementsPath, dryRun) {
     ]);
 
     // Resolve resources/ and resources/python_src/ relative to resources/python/lib/python3.x/site-packages.
-    fs.writeFileSync(path.join(sitePackages, "geefox_paths.pth"), "../../../..\n../../../../python_src\n", "utf8");
+    fs.writeFileSync(path.join(sitePackages, "dscrawler_paths.pth"), "../../../..\n../../../../python_src\n", "utf8");
 
     const binDir = path.join(bundle, "bin");
     const python3Bin = path.join(binDir, "python3");
@@ -262,7 +262,7 @@ if (!dryRun && process.platform === "win32") {
 
 if (!dryRun) fs.mkdirSync(build, { recursive: true });
 const exportDir = dryRun
-  ? fs.mkdtempSync(path.join(os.tmpdir(), "geefox-unix-python-dry-"))
+  ? fs.mkdtempSync(path.join(os.tmpdir(), "dscrawler-unix-python-dry-"))
   : fs.mkdtempSync(path.join(build, "python-export-"));
 
 try {

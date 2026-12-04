@@ -559,7 +559,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       }
       setSubTab("output");
     } catch (err) {
-      const error = err instanceof Error ? translateRuntimeMessage(err.message) : t("无法连接 geefox-actuator");
+      const error = err instanceof Error ? translateRuntimeMessage(err.message) : t("无法连接 dscrawler-actuator");
       handleActuatorEvent({
         event: "node.failed",
         nodeId: node.id,
@@ -773,7 +773,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                 <StudioButton
                   type="button"
                   className="studio-button primary-button"
-                  onClick={() => window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }))}
+                  onClick={() => window.dispatchEvent(new CustomEvent("dscrawler:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }))}
                 >
                   {t("前往运行环境安装")}
                 </StudioButton>

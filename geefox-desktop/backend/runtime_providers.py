@@ -81,7 +81,7 @@ def _candidate_paths(kind: str) -> list[Path]:
         return [Path(p) for p in (shutil.which("microsoft-edge"), shutil.which("microsoft-edge-stable")) if p]
 
     if kind == "cloakbrowser":
-        env_bin = os.environ.get("GEEFOX_CLOAKBROWSER_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH")
+        env_bin = os.environ.get("DSCRAWLER_CLOAKBROWSER_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH")
         paths: list[Path] = []
         if env_bin:
             paths.append(Path(env_bin))

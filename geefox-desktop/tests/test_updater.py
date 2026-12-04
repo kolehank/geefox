@@ -48,7 +48,7 @@ def _start_mock_server(payload: bytes, manifest_builder):
                 self.wfile.write(body)
                 return
 
-            if self.path == "/GeeFox-Desktop-0.0.2-Windows-x64.exe":
+            if self.path == "/DsCrawler-Desktop-0.0.2-Windows-x64.exe":
                 range_hdr = self.headers.get("Range")
                 if range_hdr and range_hdr.startswith("bytes="):
                     start = int(range_hdr.split("=", 1)[1].split("-", 1)[0] or 0)
@@ -93,7 +93,7 @@ def test_semver_proxy_sanitization_and_url_allowlist():
     assert _normalize_proxy_url("socks=127.0.0.1:1080") == "socks5://127.0.0.1:1080"
     assert _normalize_proxy_url("socks://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
 
-    assert is_allowed_download_url("https://github.com/gee-fox/geefox/releases/download/v0.0.2/a.exe") is True
+    assert is_allowed_download_url("https://github.com/gee-fox/geefox/releases/download/v0.0.2/a.exe") is False  # 白标后上游仓库地址不再在下载白名单
     assert is_allowed_download_url("https://objects.githubusercontent.com/github-production-release-asset/1") is True
     assert is_allowed_download_url("https://evil.example.com/a.exe") is False
     assert is_allowed_download_url("http://127.0.0.1:9999/a.exe", "http://127.0.0.1:9999/latest.json") is True
@@ -111,7 +111,7 @@ def test_updater_check_unreachable_github(tmp_path: Path, monkeypatch):
         s.bind(("127.0.0.1", 0))
         unused_port = s.getsockname()[1]
 
-    monkeypatch.setenv("GEEFOX_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{unused_port}/latest.json")
+    monkeypatch.setenv("DSCRAWLER_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{unused_port}/latest.json")
     service = DesktopUpdaterService(tmp_path / "data")
     state = asyncio.run(
         service.check_for_updates(current_version="0.0.1", target_key="win32-x64", network_mode="direct", source="manual")
@@ -121,7 +121,7 @@ def test_updater_check_unreachable_github(tmp_path: Path, monkeypatch):
 
 
 def test_updater_resume_download_sha256_and_tamper_rejection(tmp_path: Path, monkeypatch):
-    payload = b"GEEFOX_UPDATE_BINARY_" * 2048
+    payload = b"DSCRAWLER_UPDATE_BINARY_" * 2048
     valid_sha = hashlib.sha256(payload).hexdigest()
 
     def build_manifest(port: int, bad_hash: bool):
@@ -129,13 +129,13 @@ def test_updater_resume_download_sha256_and_tamper_rejection(tmp_path: Path, mon
             "version": "0.0.2",
             "tag": "v0.0.2",
             "publishedAt": "2026-12-01T10:00:00Z",
-            "releaseUrl": "https://github.com/gee-fox/geefox/releases/tag/v0.0.2",
+            "releaseUrl": "https://update.example.internal/releases/tag/v0.0.2",
             "notesZh": "- 新增自动更新",
             "notesEn": "- Added auto-updater",
             "assets": {
                 "win32-x64": {
-                    "file": "GeeFox-Desktop-0.0.2-Windows-x64.exe",
-                    "url": f"http://127.0.0.1:{port}/GeeFox-Desktop-0.0.2-Windows-x64.exe",
+                    "file": "DsCrawler-Desktop-0.0.2-Windows-x64.exe",
+                    "url": f"http://127.0.0.1:{port}/DsCrawler-Desktop-0.0.2-Windows-x64.exe",
                     "size": len(payload),
                     "sha256": ("0" * 64) if bad_hash else valid_sha,
                 }
@@ -144,7 +144,7 @@ def test_updater_resume_download_sha256_and_tamper_rejection(tmp_path: Path, mon
 
     srv, tamper = _start_mock_server(payload, build_manifest)
     try:
-        monkeypatch.setenv("GEEFOX_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{srv.server_port}/latest.json")
+        monkeypatch.setenv("DSCRAWLER_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{srv.server_port}/latest.json")
         service = DesktopUpdaterService(tmp_path / "data")
 
         async def run_good_and_bad():
@@ -198,7 +198,7 @@ def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
     dist_dir.mkdir(parents=True, exist_ok=True)
     (dist_dir / "index.html").write_text("<html><body>GeeFox</body></html>", encoding="utf-8")
 
-    payload = b"GEEFOX_API_TEST" * 100
+    payload = b"DSCRAWLER_API_TEST" * 100
     valid_sha = hashlib.sha256(payload).hexdigest()
 
     def build_manifest(port: int, _bad: bool):
@@ -206,13 +206,13 @@ def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
             "version": "0.0.2",
             "tag": "v0.0.2",
             "publishedAt": "2026-12-01T10:00:00Z",
-            "releaseUrl": "https://github.com/gee-fox/geefox/releases/tag/v0.0.2",
+            "releaseUrl": "https://update.example.internal/releases/tag/v0.0.2",
             "notesZh": "- 修复若干问题",
             "notesEn": "- Fixes",
             "assets": {
                 "win32-x64": {
-                    "file": "GeeFox-Desktop-0.0.2-Windows-x64.exe",
-                    "url": f"http://127.0.0.1:{port}/GeeFox-Desktop-0.0.2-Windows-x64.exe",
+                    "file": "DsCrawler-Desktop-0.0.2-Windows-x64.exe",
+                    "url": f"http://127.0.0.1:{port}/DsCrawler-Desktop-0.0.2-Windows-x64.exe",
                     "size": len(payload),
                     "sha256": valid_sha,
                 }
@@ -221,7 +221,7 @@ def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
 
     srv, _ = _start_mock_server(payload, build_manifest)
     try:
-        monkeypatch.setenv("GEEFOX_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{srv.server_port}/latest.json")
+        monkeypatch.setenv("DSCRAWLER_UPDATE_MANIFEST_URL", f"http://127.0.0.1:{srv.server_port}/latest.json")
         app = create_desktop_app(data_dir=tmp_path / "app_data", dist_dir=dist_dir)
         store = app.state.desktop_store
         rules = store.list_rules()

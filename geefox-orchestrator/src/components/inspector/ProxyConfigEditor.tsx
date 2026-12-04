@@ -88,15 +88,15 @@ export function useAvailableProxies() {
   useEffect(() => {
     void load();
     const onUpdated = () => void load();
-    window.addEventListener("geefox:proxies-updated", onUpdated);
-    return () => window.removeEventListener("geefox:proxies-updated", onUpdated);
+    window.addEventListener("dscrawler:proxies-updated", onUpdated);
+    return () => window.removeEventListener("dscrawler:proxies-updated", onUpdated);
   }, [load]);
 
   return { proxies, apiAvailable };
 }
 
 export function openDesktopProxyManager() {
-  window.dispatchEvent(new CustomEvent("geefox:open-proxies"));
+  window.dispatchEvent(new CustomEvent("dscrawler:open-proxies"));
 }
 
 function ProxyProfileSelect({

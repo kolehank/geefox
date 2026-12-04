@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://geefox.dev/protocol/stream-events.schema.json",
-  "title": "GeeFox Core Streaming Events Protocol",
-  "description": "Event envelopes emitted by geefox-actuator (execution/debug) and geefox-agent (recon & graph patches).",
+  "$id": "https://dscrawler.local/protocol/stream-events.schema.json",
+  "title": "DsCrawler Core Streaming Events Protocol",
+  "description": "Event envelopes emitted by dscrawler actuator (execution/debug) and agent (recon & graph patches).",
   "$defs": {
     "ActuatorEvent": {
       "type": "object",

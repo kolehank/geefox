@@ -1,4 +1,4 @@
-name: Build and Release GeeFox Desktop
+name: Build and Release DsCrawler Desktop
 
 on:
   workflow_dispatch:
@@ -20,27 +20,27 @@ jobs:
           - label: Windows x64
             os: windows-latest
             dist_script: dist:win:x64
-            artifact_name: geefox-desktop-windows-x64
+            artifact_name: dscrawler-desktop-windows-x64
             target_os: windows
           - label: Windows arm64
             os: windows-latest
             dist_script: dist:win:arm64
-            artifact_name: geefox-desktop-windows-arm64
+            artifact_name: dscrawler-desktop-windows-arm64
             target_os: windows
           - label: Linux x64
             os: ubuntu-24.04
             dist_script: dist:linux:x64
-            artifact_name: geefox-desktop-linux-x64
+            artifact_name: dscrawler-desktop-linux-x64
             target_os: linux
           - label: Linux arm64
             os: ubuntu-24.04
             dist_script: dist:linux:arm64
-            artifact_name: geefox-desktop-linux-arm64
+            artifact_name: dscrawler-desktop-linux-arm64
             target_os: linux
           - label: macOS arm64 & x64
             os: macos-15
             dist_script: dist:mac
-            artifact_name: geefox-desktop-macos
+            artifact_name: dscrawler-desktop-macos
             target_os: macos
 
     steps:
@@ -142,16 +142,16 @@ jobs:
           else
             NOTES_FILE="$(mktemp)"
             cat > "$NOTES_FILE" << 'EOF'
-          ## GeeFox Desktop Release
+          ## DsCrawler Desktop Release
 
           Out-of-the-box installers (each includes an embedded standalone Python 3.13 runtime):
 
-          - Windows: `GeeFox-Desktop-*-Windows-x64.exe`, `GeeFox-Desktop-*-Windows-arm64.exe`
-          - Linux: `GeeFox-Desktop-*-Linux-x64.AppImage`, `GeeFox-Desktop-*-Linux-arm64.AppImage`, `GeeFox-Desktop-*-Linux-x64.deb`, `GeeFox-Desktop-*-Linux-arm64.deb`
-          - macOS: `GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg`, `GeeFox-Desktop-*-macOS-Intel-x64.dmg`
+          - Windows: `DsCrawler-Desktop-*-Windows-x64.exe`, `DsCrawler-Desktop-*-Windows-arm64.exe`
+          - Linux: `DsCrawler-Desktop-*-Linux-x64.AppImage`, `DsCrawler-Desktop-*-Linux-arm64.AppImage`, `DsCrawler-Desktop-*-Linux-x64.deb`, `DsCrawler-Desktop-*-Linux-arm64.deb`
+          - macOS: `DsCrawler-Desktop-*-macOS-AppleSilicon-arm64.dmg`, `DsCrawler-Desktop-*-macOS-Intel-x64.dmg`
 
-          Licensed under the **GeeFox Dual License** (Non-Commercial Source License + Commercial License).
-          For commercial licensing inquiries, contact `feedback@geefox.org` or visit https://geefox.org.
+          Licensed under the projects Dual License (see LICENSE).
+          See LICENSE for terms.
           EOF
           fi
 
@@ -170,6 +170,6 @@ jobs:
           else
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
-              --title "GeeFox $TAG" \
+              --title "DsCrawler $TAG" \
               --notes-file "$NOTES_FILE"
           fi

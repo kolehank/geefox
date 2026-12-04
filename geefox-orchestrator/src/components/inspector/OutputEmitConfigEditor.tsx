@@ -136,10 +136,10 @@ export function OutputEmitConfigEditor({
     const ctrl = new AbortController();
     void loadDesktopConnectors(ctrl.signal);
     const onUpdated = () => void loadDesktopConnectors();
-    window.addEventListener("geefox:output-targets-updated", onUpdated);
+    window.addEventListener("dscrawler:output-targets-updated", onUpdated);
     return () => {
       ctrl.abort();
-      window.removeEventListener("geefox:output-targets-updated", onUpdated);
+      window.removeEventListener("dscrawler:output-targets-updated", onUpdated);
     };
   }, [loadDesktopConnectors]);
 
@@ -178,7 +178,7 @@ export function OutputEmitConfigEditor({
   };
 
   const openConnectorSetup = (kind: OutputTargetKind) => {
-    window.dispatchEvent(new CustomEvent("geefox:open-output-targets", { detail: { kind } }));
+    window.dispatchEvent(new CustomEvent("dscrawler:open-output-targets", { detail: { kind } }));
   };
 
   const onTargetError = String(cfg.onTargetError || "fail_task");

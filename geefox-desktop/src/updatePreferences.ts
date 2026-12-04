@@ -132,7 +132,7 @@ export function compareVersions(a: string, b: string): number {
 export function getFallbackUpdateRuntime(): DesktopUpdateRuntimeInfo {
   return {
     version: "0.0.4",
-    platform: typeof window !== "undefined" && window.geefoxDesktop?.platform ? window.geefoxDesktop.platform : "win32",
+    platform: typeof window !== "undefined" && window.dsCrawlerDesktop?.platform ? window.dsCrawlerDesktop.platform : "win32",
     arch: "x64",
     targetKey: "win32-x64",
     installKind: "nsis",

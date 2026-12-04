@@ -31,7 +31,7 @@ def own_task_queue(data_dir: Path) -> Iterator[None]:
 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise RuntimeError("该数据目录已由另一 GeeFox Desktop 后台服务使用。") from exc
+            raise RuntimeError("该数据目录已由另一 DsCrawler Desktop 后台服务使用。") from exc
         yield
 
 

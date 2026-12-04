@@ -1,4 +1,4 @@
-"""CLI entrypoint for GeeFox Actuator (`geefox-actuator`)."""
+"""CLI entrypoint for DsCrawler Actuator (`geefox-actuator`)."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ async def _async_run(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="geefox-actuator", description="GeeFox Core Playwright Actuator")
+    parser = argparse.ArgumentParser(prog="dscrawler-actuator", description="DsCrawler Core Playwright Actuator")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_serve = sub.add_parser("serve", help="Start interactive HTTP + WebSocket Actuator server")

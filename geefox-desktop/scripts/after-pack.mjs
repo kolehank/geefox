@@ -106,6 +106,6 @@ export default async function afterPack(context) {
   }
 
   if (electronPlatformName === "win32") {
-    await waitForWritable(path.join(appOutDir, "GeeFox Desktop.exe"));
+    await waitForWritable(path.join(appOutDir, "DsCrawler.exe"));
   }
 }

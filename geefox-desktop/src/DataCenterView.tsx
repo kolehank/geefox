@@ -301,7 +301,7 @@ export function DataCenterView({
       const cd = resp.headers.get("content-disposition") || "";
       const matchUtf8 = /filename\*=UTF-8''([^;]+)/i.exec(cd);
       const matchPlain = /filename="([^"]+)"/i.exec(cd);
-      const filename = matchUtf8 ? decodeURIComponent(matchUtf8[1]) : (matchPlain ? matchPlain[1] : `geefox_data.${format}`);
+      const filename = matchUtf8 ? decodeURIComponent(matchUtf8[1]) : (matchPlain ? matchPlain[1] : `dscrawler_data.${format}`);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;

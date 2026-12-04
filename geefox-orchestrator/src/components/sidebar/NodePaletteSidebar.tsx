@@ -328,7 +328,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                                   : node.description}
                             onDragStart={(e) => {
                               if (unavailable) { e.preventDefault(); return; }
-                              e.dataTransfer.setData("application/geefox-node", node.libraryId);
+                              e.dataTransfer.setData("application/dscrawler-node", node.libraryId);
                               e.dataTransfer.setData("text/plain", node.libraryId);
                               e.dataTransfer.effectAllowed = "copy";
                             }}

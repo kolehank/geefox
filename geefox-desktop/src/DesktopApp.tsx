@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronsRight, Database, Download, Github, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sparkles, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronsRight, Database, Download, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sparkles, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -12,6 +12,10 @@ import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSe
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
 import { setActiveLanguagePreference, syncLocaleFromEnvironment, t, translateRuntimeMessage, useI18n, type LanguagePreference } from "@/i18n";
 import { UpdateActiveTasksModal, UpdateModal, UpdateReadyToast, VersionJumpModal } from "./UpdateDialog";
+
+// 自更新已停用（白标构建）：如需恢复，置为 true 并为后端配置 DSCRAWLER_UPDATE_MANIFEST_URL。
+const UPDATER_ENABLED = false;
+
 import {
   compareVersions,
   getFallbackUpdateRuntime,
@@ -200,7 +204,7 @@ async function requireSuccess(response: Response, fallback: string) {
 async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
   try {
     const response = await fetch(`/api/${service}/health`, { signal, cache: "no-store" });
-    return response.ok && (await response.json()).service === `geefox-${service}`;
+    return response.ok && (await response.json()).service === `dscrawler-${service}`;
   } catch {
     return false;
   }
@@ -241,8 +245,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [migrationNotice]);
   useEffect(() => {
     const saved = () => setOperationNotice({ state: "success", title: SETTINGS_SAVED_TITLE });
-    window.addEventListener("geefox:settings-saved", saved);
-    return () => window.removeEventListener("geefox:settings-saved", saved);
+    window.addEventListener("dscrawler:settings-saved", saved);
+    return () => window.removeEventListener("dscrawler:settings-saved", saved);
   }, []);
   useEffect(() => {
     if (navTab !== "studio-edit") setRunFeedback(null);
@@ -308,13 +312,13 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       useNodeManagerStore.getState().closeNodeManager();
       setNavTab("runtime");
     };
-    window.addEventListener("geefox:open-output-targets", onOpenTargets);
-    window.addEventListener("geefox:open-proxies", onOpenProxies);
-    window.addEventListener("geefox:open-runtime", onOpenRuntime);
+    window.addEventListener("dscrawler:open-output-targets", onOpenTargets);
+    window.addEventListener("dscrawler:open-proxies", onOpenProxies);
+    window.addEventListener("dscrawler:open-runtime", onOpenRuntime);
     return () => {
-      window.removeEventListener("geefox:open-output-targets", onOpenTargets);
-      window.removeEventListener("geefox:open-proxies", onOpenProxies);
-      window.removeEventListener("geefox:open-runtime", onOpenRuntime);
+      window.removeEventListener("dscrawler:open-output-targets", onOpenTargets);
+      window.removeEventListener("dscrawler:open-proxies", onOpenProxies);
+      window.removeEventListener("dscrawler:open-runtime", onOpenRuntime);
     };
   }, []);
   const [taskPage, setTaskPage] = useState(1);
@@ -399,23 +403,23 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [theme]);
 
   useEffect(() => {
-    if (window.location.protocol === "geefox:") {
+    if (window.location.protocol === "dscrawler:") {
       void fetch(`/__win__/theme?value=${generalSettings.theme}`, { method: "POST" }).catch(() => {});
     }
   }, [generalSettings.theme]);
 
   useEffect(() => {
-    window.geefoxDesktop?.setCloseBehavior?.(generalSettings.closeBehavior);
+    window.dsCrawlerDesktop?.setCloseBehavior?.(generalSettings.closeBehavior);
   }, [generalSettings.closeBehavior]);
 
   useEffect(() => {
-    window.geefoxDesktop?.setGpuAcceleration?.(generalSettings.gpuAcceleration);
+    window.dsCrawlerDesktop?.setGpuAcceleration?.(generalSettings.gpuAcceleration);
   }, [generalSettings.gpuAcceleration]);
 
   useEffect(() => {
     syncLocaleFromEnvironment();
-    window.geefoxDesktop?.setLanguage?.(generalSettings.language);
-    if (window.location.protocol === "geefox:") {
+    window.dsCrawlerDesktop?.setLanguage?.(generalSettings.language);
+    if (window.location.protocol === "dscrawler:") {
       void fetch(`/__win__/language?value=${encodeURIComponent(generalSettings.language)}`, { method: "POST" }).catch(() => {});
     }
   }, [generalSettings.language]);
@@ -458,8 +462,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     saveDesktopGeneralSettings(next);
     setGeneralSettings(next);
     setActiveLanguagePreference(language);
-    window.geefoxDesktop?.setLanguage?.(language);
-    if (window.location.protocol === "geefox:") {
+    window.dsCrawlerDesktop?.setLanguage?.(language);
+    if (window.location.protocol === "dscrawler:") {
       void fetch(`/__win__/language?value=${encodeURIComponent(language)}`, { method: "POST" }).catch(() => {});
     }
   }, [generalSettings]);
@@ -473,7 +477,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         signal: AbortSignal.timeout(3000),
       });
       if (!resp.ok) return false;
-      const fromCache = resp.headers.get("X-Geefox-Source") === "cache";
+      const fromCache = resp.headers.get("X-Dscrawler-Source") === "cache";
       if (fromCache) return false;
       const data = await resp.json();
       if (epoch === ruleWriteEpoch.current) setRules(data.rules ?? []);
@@ -540,8 +544,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const refreshTaskTotals = !refreshTaskRows && hasActiveTasks;
   useEffect(() => {
     const onResolved = () => reloadTasks((revision) => revision + 1);
-    window.addEventListener("geefox:human-checkpoint-resolved", onResolved);
-    return () => window.removeEventListener("geefox:human-checkpoint-resolved", onResolved);
+    window.addEventListener("dscrawler:human-checkpoint-resolved", onResolved);
+    return () => window.removeEventListener("dscrawler:human-checkpoint-resolved", onResolved);
   }, []);
   useEffect(() => {
     if (!refreshTaskRows && !refreshTaskTotals) return;
@@ -693,9 +697,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const timer = window.setTimeout(() => flushOne(wf.id), 350);
       pendingMap.set(wf.id, { wf, timer });
     };
-    window.addEventListener("geefox:agent-workflow-updated", onAgentWorkflowUpdated);
+    window.addEventListener("dscrawler:agent-workflow-updated", onAgentWorkflowUpdated);
     return () => {
-      window.removeEventListener("geefox:agent-workflow-updated", onAgentWorkflowUpdated);
+      window.removeEventListener("dscrawler:agent-workflow-updated", onAgentWorkflowUpdated);
       for (const workflowId of Array.from(pendingMap.keys())) {
         flushOne(workflowId);
       }
@@ -810,13 +814,13 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         });
       })();
     };
-    window.addEventListener("geefox:schedules-changed", onSchedulesChanged);
-    window.addEventListener("geefox:navigate", onNavigate);
-    window.addEventListener("geefox:open-schedule-modal", onOpenScheduleModal);
+    window.addEventListener("dscrawler:schedules-changed", onSchedulesChanged);
+    window.addEventListener("dscrawler:navigate", onNavigate);
+    window.addEventListener("dscrawler:open-schedule-modal", onOpenScheduleModal);
     return () => {
-      window.removeEventListener("geefox:schedules-changed", onSchedulesChanged);
-      window.removeEventListener("geefox:navigate", onNavigate);
-      window.removeEventListener("geefox:open-schedule-modal", onOpenScheduleModal);
+      window.removeEventListener("dscrawler:schedules-changed", onSchedulesChanged);
+      window.removeEventListener("dscrawler:navigate", onNavigate);
+      window.removeEventListener("dscrawler:open-schedule-modal", onOpenScheduleModal);
     };
   }, [fetchSchedules, fetchBootstrap, schedules, writeRule]);
 
@@ -1236,12 +1240,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       window.clearTimeout(timer);
       void poll();
     };
-    window.addEventListener("geefox:human-checkpoint-resolved", onResolved);
+    window.addEventListener("dscrawler:human-checkpoint-resolved", onResolved);
     timer = window.setTimeout(poll, 800);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
-      window.removeEventListener("geefox:human-checkpoint-resolved", onResolved);
+      window.removeEventListener("dscrawler:human-checkpoint-resolved", onResolved);
     };
   }, [pendingReplay, fetchBootstrap]);
 
@@ -1318,8 +1322,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, []);
 
   const openExternalSafe = useCallback(async (url: string) => {
-    if (window.geefoxDesktop?.openExternalUrl) {
-      await window.geefoxDesktop.openExternalUrl(url);
+    if (window.dsCrawlerDesktop?.openExternalUrl) {
+      await window.dsCrawlerDesktop.openExternalUrl(url);
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
@@ -1329,11 +1333,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     let active = true;
     const initRuntime = async () => {
       try {
-        const rt = (await window.geefoxDesktop?.getUpdateRuntime?.().catch(() => null)) ?? getFallbackUpdateRuntime();
+        const rt = (await window.dsCrawlerDesktop?.getUpdateRuntime?.().catch(() => null)) ?? getFallbackUpdateRuntime();
         if (!active || !rt) return;
         setUpdateRuntime(rt);
         const currentPrefs = readDesktopUpdatePreferences();
-        if (currentPrefs.lastRunVersion && compareVersions(rt.version, currentPrefs.lastRunVersion) > 0) {
+        if (UPDATER_ENABLED && currentPrefs.lastRunVersion && compareVersions(rt.version, currentPrefs.lastRunVersion) > 0) {
           setVersionJumpInfo({ previousVersion: currentPrefs.lastRunVersion, currentVersion: rt.version });
           void fetch("/api/actuator/desktop/updater/cleanup", {
             method: "POST",
@@ -1357,6 +1361,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, []);
 
   const handleCheckForUpdates = useCallback(async (source: "auto" | "manual", overrideNetwork?: UpdateNetworkMode) => {
+    if (!UPDATER_ENABLED) return;
     const mode = overrideNetwork ?? updatePrefs.networkMode;
     setUpdateState((prev) => ({
       status: "checking",
@@ -1431,7 +1436,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         retryAttempt: 0,
         retryTotal: 0,
         installerPath: null,
-        error: t("检查更新失败，您的网络环境似乎无法连接到Github"),
+        error: t("检查更新失败，无法连接更新源"),
         errorDetail: "Unable to reach desktop update endpoint.",
         checkedAt: new Date().toISOString(),
         activeTaskCount: 0,
@@ -1445,7 +1450,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   handleCheckForUpdatesRef.current = handleCheckForUpdates;
 
   useEffect(() => {
-    if (!actuatorOnline || !updateRuntimeReady || autoUpdateCheckedRef.current) return;
+    if (!UPDATER_ENABLED || !actuatorOnline || !updateRuntimeReady || autoUpdateCheckedRef.current) return;
     autoUpdateCheckedRef.current = true;
     if (!shouldAutoCheckUpdates(readDesktopUpdatePreferences())) return;
     const timer = window.setTimeout(() => {
@@ -1515,7 +1520,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     if (!installerPath) return;
     setInstallingUpdate(true);
     try {
-      const bridge = window.geefoxDesktop;
+      const bridge = window.dsCrawlerDesktop;
       if (!bridge?.installUpdate) {
         setOperationNotice({
           state: "warning",
@@ -1719,7 +1724,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                     <span className="brand-mark">
                       <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
                     </span>
-                    <h1>GeeFox <span className="desktop-brand-edition">Desktop</span></h1>
+                    <h1>DsCrawler</h1>
                   </div>
                   <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
                   <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
@@ -1816,7 +1821,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 <span className="brand-mark">
                   <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
                 </span>
-                <h1>GeeFox <span className="desktop-brand-edition">Desktop</span></h1>
+                <h1>DsCrawler</h1>
               </div>
               <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
               <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
@@ -1825,7 +1830,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             <div />
 
             <div className="header-actions">
-              {(updateState?.status === "available" ||
+              {(UPDATER_ENABLED && (updateState?.status === "available" ||
                 updateState?.status === "downloading" ||
                 updateState?.status === "verifying" ||
                 updateState?.status === "ready") && updateState.latest && (
@@ -1852,14 +1857,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                     </>
                   )}
                 </StudioButton>
-              )}
-              <a className="studio-button desktop-github-link"
-                href="https://github.com/gee-fox/geefox" target="_blank" rel="noopener noreferrer"
-                aria-label={t("在浏览器中打开 GeeFox 的 GitHub 仓库")} data-tooltip={t("打开 GitHub 仓库")}>
-                <Github size={16} aria-hidden="true" />
-                <span>GitHub</span>
-                <ArrowUpRight className="desktop-github-arrow" size={13} aria-hidden="true" />
-              </a>
+              ))}
               <DesktopSystemStatus actuatorOnline={actuatorOnline} agentOnline={agentOnline} runtimeReady={runtimeReady}
                 runtimeName={activeRuntime?.name || t("未选择")} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
               <StudioButton
@@ -2348,7 +2346,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           }}
           onOpenExternal={(url) => void openExternalSafe(url)}
           onRevealInstaller={(filePath) => {
-            void window.geefoxDesktop?.revealFile?.(filePath);
+            void window.dsCrawlerDesktop?.revealFile?.(filePath);
           }}
         />
       )}
@@ -2375,10 +2373,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           previousVersion={versionJumpInfo.previousVersion}
           currentVersion={versionJumpInfo.currentVersion}
           onClose={() => setVersionJumpInfo(null)}
-          onOpenReleases={() => {
-            void openExternalSafe("https://github.com/gee-fox/geefox/releases");
-            setVersionJumpInfo(null);
-          }}
+          onOpenReleases={() => setVersionJumpInfo(null)}
         />
       )}
       <StudioTooltipLayer />

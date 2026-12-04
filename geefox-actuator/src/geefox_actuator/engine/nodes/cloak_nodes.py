@@ -328,7 +328,7 @@ async (opts) => {
       ctx.fillStyle = "#f60";
       ctx.fillRect(10, 4, 80, 22);
       ctx.fillStyle = "#069";
-      ctx.fillText("GeeFox Cloak Probe 146", 4, 6);
+      ctx.fillText("DsCrawler Cloak Probe 146", 4, 6);
       const raw = c.toDataURL();
       let h = 2166136261;
       for (let i = 0; i < raw.length; i++) {

@@ -95,7 +95,7 @@ class _MockActuatorServer:
 
         @app.get("/desktop/health")
         async def _health():
-            return {"status": "ok", "service": "geefox-desktop"}
+            return {"status": "ok", "service": "dscrawler-desktop"}
 
         @app.get("/protocol/node-specs")
         async def _protocol():

@@ -14,25 +14,25 @@ from pydantic import BaseModel, Field
 
 class LLMSettings(BaseModel):
     baseUrl: str = Field(
-        default_factory=lambda: os.getenv("GEEFOX_LLM_BASE_URL", "https://api.openai.com/v1")
+        default_factory=lambda: os.getenv("DSCRAWLER_LLM_BASE_URL", "https://api.openai.com/v1")
     )
     apiKey: str = Field(
-        default_factory=lambda: os.getenv("GEEFOX_LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
+        default_factory=lambda: os.getenv("DSCRAWLER_LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
     )
     model: str = Field(
-        default_factory=lambda: os.getenv("GEEFOX_LLM_MODEL", "gpt-4o")
+        default_factory=lambda: os.getenv("DSCRAWLER_LLM_MODEL", "gpt-4o")
     )
     temperature: float = Field(
-        default_factory=lambda: float(os.getenv("GEEFOX_LLM_TEMPERATURE", "0.2"))
+        default_factory=lambda: float(os.getenv("DSCRAWLER_LLM_TEMPERATURE", "0.2"))
     )
     actuatorUrl: str = Field(
-        default_factory=lambda: os.getenv("GEEFOX_ACTUATOR_URL", "http://127.0.0.1:8765")
+        default_factory=lambda: os.getenv("DSCRAWLER_ACTUATOR_URL", "http://127.0.0.1:8765")
     )
     autoQualityTest: bool = Field(
-        default_factory=lambda: os.getenv("GEEFOX_AGENT_AUTO_QUALITY_TEST", "true").strip().lower() not in ("0", "false", "no")
+        default_factory=lambda: os.getenv("DSCRAWLER_AGENT_AUTO_QUALITY_TEST", "true").strip().lower() not in ("0", "false", "no")
     )
     autoSchedulePrompt: bool = Field(
-        default_factory=lambda: os.getenv("GEEFOX_AGENT_AUTO_SCHEDULE_PROMPT", "true").strip().lower() not in ("0", "false", "no")
+        default_factory=lambda: os.getenv("DSCRAWLER_AGENT_AUTO_SCHEDULE_PROMPT", "true").strip().lower() not in ("0", "false", "no")
     )
 
     def masked_dict(self) -> dict[str, object]:
@@ -50,7 +50,7 @@ class LLMSettings(BaseModel):
         }
 
 
-_SETTINGS_FILE = Path(os.getenv("GEEFOX_AGENT_CONFIG_PATH", ".geefox-agent-settings.json"))
+_SETTINGS_FILE = Path(os.getenv("DSCRAWLER_AGENT_CONFIG_PATH", ".geefox-agent-settings.json"))
 _CURRENT_SETTINGS: LLMSettings | None = None
 
 

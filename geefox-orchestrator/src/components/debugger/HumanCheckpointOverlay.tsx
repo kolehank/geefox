@@ -54,7 +54,7 @@ export function HumanCheckpointOverlay() {
         throw new Error(typeof data?.detail === "string" ? translateRuntimeMessage(data.detail) : t("提交失败（HTTP {status}）", { status: resp.status }));
       }
       useWorkflowStore.setState({ activeHumanCheckpoint: null });
-      window.dispatchEvent(new CustomEvent("geefox:human-checkpoint-resolved", { detail: { checkpointId: checkpoint.checkpointId, action } }));
+      window.dispatchEvent(new CustomEvent("dscrawler:human-checkpoint-resolved", { detail: { checkpointId: checkpoint.checkpointId, action } }));
     } catch (err) {
       setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("无法联系执行器继续流程。"));
     } finally {

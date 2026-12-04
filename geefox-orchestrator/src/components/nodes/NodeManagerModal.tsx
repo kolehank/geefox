@@ -100,7 +100,7 @@ function statusLabel(status: string) {
 }
 
 const SOURCE_LABEL_KEYS: Record<NodePackageMeta["source"], string> = {
-  builtin: "GeeFox 基础包",
+  builtin: "DsCrawler 基础包",
   builtin_extension: "官方扩展包",
   local_custom: "本地自定义 (.gfn)",
   registry: "节点社区",
@@ -1115,7 +1115,7 @@ export function NodeManagerModal({
                   <div className="nm-community-badge">{t("在线扩展中心")}</div>
                   <h3>{t("节点社区 · 功能暂未上线")}</h3>
                   <p>
-                    {t("官方正在建设 GeeFox 在线节点社区，未来将支持在线浏览社区/官方节点包、一键安装更新与版本兼容检查。")}
+                    {t("官方正在建设 DsCrawler 在线节点社区，未来将支持在线浏览社区/官方节点包、一键安装更新与版本兼容检查。")}
                     {" "}
                     {t("当前您可通过向导创建本地自定义节点，或导入本地")} <code>.gfn</code> {t("节点包文件使用。")}
                   </p>
@@ -1198,7 +1198,7 @@ export function NodeManagerModal({
                                 className="studio-button nm-btn primary-button"
                                 onClick={() => {
                                   closeNodeManager();
-                                  window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
+                                  window.dispatchEvent(new CustomEvent("dscrawler:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
                                 }}
                               >
                                 <Download size={13} />
@@ -1471,7 +1471,7 @@ export function NodeManagerModal({
                       className="studio-button primary-button nm-btn self-start"
                       onClick={() => {
                         closeNodeManager();
-                        window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
+                        window.dispatchEvent(new CustomEvent("dscrawler:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
                       }}
                     >
                       <Download size={12} />
@@ -1519,7 +1519,7 @@ export function NodeManagerModal({
                             <StudioButton
                               type="button"
                               className="studio-button nm-btn nm-btn-primary"
-                              onClick={() => window.dispatchEvent(new CustomEvent("geefox:open-runtime"))}
+                              onClick={() => window.dispatchEvent(new CustomEvent("dscrawler:open-runtime"))}
                             >
                               <span>{t("前往运行环境安装")}</span>
                             </StudioButton>

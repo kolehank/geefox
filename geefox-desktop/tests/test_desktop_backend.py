@@ -1,4 +1,4 @@
-"""Tests for standalone GeeFox Desktop backend wrapper inside `geefox-desktop/`."""
+"""Tests for standalone DsCrawler Desktop backend wrapper inside `geefox-desktop/`."""
 
 from __future__ import annotations
 
@@ -302,7 +302,7 @@ def test_queue_resume_does_not_restart_interrupted_work(tmp_path: Path, monkeypa
         second = client.post("/desktop/tasks/run", json={"ruleId": rule["id"], "inputs": {"index": 2}, "headless": False}).json()
         wait_until(lambda: len(launches) == 1)
         assert client.get(f"/desktop/tasks/{second['runId']}").json()["status"] == "queued"
-        with pytest.raises(RuntimeError, match="另一 GeeFox Desktop"):
+        with pytest.raises(RuntimeError, match="另一 DsCrawler Desktop"):
             with TestClient(create_desktop_app(data_dir=tmp_path)):
                 pytest.fail("A second scheduler opened the same database")
 
@@ -520,7 +520,7 @@ time.sleep(25)
     unrelated = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(25)"])
     owner = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(25)"])
     parent = subprocess.Popen([sys.executable, "-B", "-c", script, token, str(marker)], cwd=DESKTOP_ROOT,
-                              env={**os.environ, "GEEFOX_DESKTOP_OWNER_PID": str(owner.pid)})
+                              env={**os.environ, "DSCRAWLER_DESKTOP_OWNER_PID": str(owner.pid)})
     child_handle = None
     try:
         wait_until(lambda: marker.is_file() and marker.stat().st_size > 0)
@@ -779,8 +779,8 @@ def test_cloakbrowser_installer_flow(tmp_path: Path, monkeypatch) -> None:
     try:
         cache_dir = tmp_path / "cloak_cache"
         monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache_dir))
-        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{server.server_port}/releases")
-        monkeypatch.delenv("GEEFOX_CLOAKBROWSER_PATH", raising=False)
+        monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{server.server_port}/releases")
+        monkeypatch.delenv("DSCRAWLER_CLOAKBROWSER_PATH", raising=False)
         monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
 
         app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
@@ -997,7 +997,7 @@ def test_cloakbrowser_macos_linux_resolution_and_safe_tar_symlinks(tmp_path: Pat
     srv = ThreadingHTTPServer(("127.0.0.1", 0), ReleasesHandler)
     Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{srv.server_port}/releases")
+        monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{srv.server_port}/releases")
         ver_da, url_da, _ = cloakbrowser_installer._resolve_release("darwin-arm64", "cloakbrowser-darwin-arm64.tar.gz")
         ver_dx, url_dx, _ = cloakbrowser_installer._resolve_release("darwin-x64", "cloakbrowser-darwin-x64.tar.gz")
         ver_lx, url_lx, _ = cloakbrowser_installer._resolve_release("linux-x64", "cloakbrowser-linux-x64.tar.gz")
@@ -2401,7 +2401,7 @@ def test_cloakbrowser_fingerprint_config_reset_seed_and_geoip_endpoints(tmp_path
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("GEEFOX_GEOIP_DB_URL", f"http://127.0.0.1:{server.server_port}/GeoLite2-City.mmdb")
+    monkeypatch.setenv("DSCRAWLER_GEOIP_DB_URL", f"http://127.0.0.1:{server.server_port}/GeoLite2-City.mmdb")
 
     try:
         app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
@@ -2589,7 +2589,7 @@ def test_cloakbrowser_discovery_skips_pro_locked_binaries(tmp_path: Path, monkey
     pro_bin.touch()
 
     monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache_root))
-    monkeypatch.delenv("GEEFOX_CLOAKBROWSER_PATH", raising=False)
+    monkeypatch.delenv("DSCRAWLER_CLOAKBROWSER_PATH", raising=False)
     monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
 
     detected = runtime_providers.detect_executable_path("cloakbrowser")
@@ -2601,7 +2601,7 @@ def test_desktop_cloak_extension_gate_vault_and_task_intercept(tmp_path: Path, m
     from geefox_actuator.protocol import get_node_spec_map
 
     monkeypatch.setattr(DesktopChromiumProvider, "validate", lambda self: None)
-    monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "0")
+    monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_INSTALLED", "0")
 
     app = create_desktop_app(data_dir=tmp_path)
     with TestClient(app) as client:
@@ -2616,7 +2616,7 @@ def test_desktop_cloak_extension_gate_vault_and_task_intercept(tmp_path: Path, m
         assert client.patch("/node-manager/packages/builtin.cloakbrowser/enabled", json={"enabled": True}).status_code == 409
 
         # 2. Once CloakBrowser is installed, enabling succeeds & engineStatus.active tracks active runtime
-        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "1")
+        monkeypatch.setenv("DSCRAWLER_CLOAKBROWSER_INSTALLED", "1")
         pkgs_installed = {p["id"]: p for p in client.get("/node-manager/packages").json()["packages"]}
         assert pkgs_installed["builtin.cloakbrowser"]["engineStatus"]["installed"] is True
         assert pkgs_installed["builtin.cloakbrowser"]["engineStatus"]["active"] is False

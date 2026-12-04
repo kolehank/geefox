@@ -3,24 +3,24 @@ const { contextBridge, ipcRenderer } = require("electron");
 let latestShutdownProgress = null;
 const shutdownListeners = new Set();
 
-ipcRenderer.on("geefox:shutdown-progress", (_event, payload) => {
+ipcRenderer.on("dscrawler:shutdown-progress", (_event, payload) => {
   latestShutdownProgress = payload;
   for (const listener of shutdownListeners) {
     listener(payload);
   }
 });
 
-contextBridge.exposeInMainWorld("geefoxDesktop", {
+contextBridge.exposeInMainWorld("dsCrawlerDesktop", {
   isElectron: true,
   platform: process.platform,
-  getBackendPort: () => ipcRenderer.sendSync("geefox:backend-port"),
-  getSystemLocale: () => ipcRenderer.sendSync("geefox:system-locale"),
-  setCloseBehavior: (behavior) => ipcRenderer.send("geefox:close-behavior", behavior),
-  setGpuAcceleration: (enabled) => ipcRenderer.send("geefox:gpu-acceleration", enabled),
-  setLanguage: (lang) => ipcRenderer.send("geefox:language", lang),
-  setLaunchOnStartup: (enabled) => ipcRenderer.invoke("geefox:set-launch-on-startup", enabled),
-  notifySplashPainted: () => ipcRenderer.send("geefox:splash-painted"),
-  notifyShutdownPainted: () => ipcRenderer.send("geefox:shutdown-painted"),
+  getBackendPort: () => ipcRenderer.sendSync("dscrawler:backend-port"),
+  getSystemLocale: () => ipcRenderer.sendSync("dscrawler:system-locale"),
+  setCloseBehavior: (behavior) => ipcRenderer.send("dscrawler:close-behavior", behavior),
+  setGpuAcceleration: (enabled) => ipcRenderer.send("dscrawler:gpu-acceleration", enabled),
+  setLanguage: (lang) => ipcRenderer.send("dscrawler:language", lang),
+  setLaunchOnStartup: (enabled) => ipcRenderer.invoke("dscrawler:set-launch-on-startup", enabled),
+  notifySplashPainted: () => ipcRenderer.send("dscrawler:splash-painted"),
+  notifyShutdownPainted: () => ipcRenderer.send("dscrawler:shutdown-painted"),
   onShutdownProgress: (listener) => {
     if (typeof listener !== "function") return () => {};
     shutdownListeners.add(listener);
@@ -29,16 +29,16 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
       shutdownListeners.delete(listener);
     };
   },
-  minimize: () => ipcRenderer.send("geefox:window-minimize"),
-  toggleMaximize: () => ipcRenderer.send("geefox:window-toggle-maximize"),
-  close: () => ipcRenderer.send("geefox:window-close"),
-  chooseDataDirectory: () => ipcRenderer.invoke("geefox:choose-data-directory"),
-  checkDataDirectory: (id) => ipcRenderer.invoke("geefox:check-data-directory", id),
-  migrateDataDirectory: (id) => ipcRenderer.invoke("geefox:migrate-data-directory", id),
-  chooseBrowserExecutable: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-executable", defaultPath),
-  chooseBrowserProfileDirectory: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-profile-dir", defaultPath),
-  openExternalUrl: (url) => ipcRenderer.invoke("geefox:open-external-url", url),
-  getUpdateRuntime: () => ipcRenderer.invoke("geefox:get-update-runtime"),
-  installUpdate: (payload) => ipcRenderer.invoke("geefox:install-update", payload),
-  revealFile: (filePath) => ipcRenderer.invoke("geefox:reveal-file", filePath),
+  minimize: () => ipcRenderer.send("dscrawler:window-minimize"),
+  toggleMaximize: () => ipcRenderer.send("dscrawler:window-toggle-maximize"),
+  close: () => ipcRenderer.send("dscrawler:window-close"),
+  chooseDataDirectory: () => ipcRenderer.invoke("dscrawler:choose-data-directory"),
+  checkDataDirectory: (id) => ipcRenderer.invoke("dscrawler:check-data-directory", id),
+  migrateDataDirectory: (id) => ipcRenderer.invoke("dscrawler:migrate-data-directory", id),
+  chooseBrowserExecutable: (defaultPath) => ipcRenderer.invoke("dscrawler:choose-browser-executable", defaultPath),
+  chooseBrowserProfileDirectory: (defaultPath) => ipcRenderer.invoke("dscrawler:choose-browser-profile-dir", defaultPath),
+  openExternalUrl: (url) => ipcRenderer.invoke("dscrawler:open-external-url", url),
+  getUpdateRuntime: () => ipcRenderer.invoke("dscrawler:get-update-runtime"),
+  installUpdate: (payload) => ipcRenderer.invoke("dscrawler:install-update", payload),
+  revealFile: (filePath) => ipcRenderer.invoke("dscrawler:reveal-file", filePath),
 });

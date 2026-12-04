@@ -1,4 +1,4 @@
-"""GitHub Releases auto-updater service for GeeFox Desktop."""
+"""GitHub Releases auto-updater service for DsCrawler Desktop."""
 
 from __future__ import annotations
 
@@ -16,31 +16,39 @@ from urllib.request import getproxies
 
 import httpx
 
-GITHUB_UNREACHABLE_ERROR = "检查更新失败，您的网络环境似乎无法连接到Github"
-DEFAULT_MANIFEST_URL = "https://github.com/gee-fox/geefox/releases/latest/download/latest.json"
-GITHUB_API_LATEST_URL = "https://api.github.com/repos/gee-fox/geefox/releases/latest"
+GITHUB_UNREACHABLE_ERROR = "检查更新失败，无法连接更新源"
+# 白标后自更新默认停用：仅在设置 DSCRAWLER_UPDATE_MANIFEST_URL 指向自有更新清单时启用。
+DEFAULT_MANIFEST_URL = os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL", "").strip()
+GITHUB_API_LATEST_URL = os.environ.get("DSCRAWLER_UPDATE_LATEST_API", "").strip()
 
 CHECK_RETRY_DELAYS = (0.8, 2.0)
 DOWNLOAD_RETRY_DELAYS = (1.0, 2.5, 5.0)
 
-_ALLOWED_DOWNLOAD_PREFIXES = (
-    "https://github.com/gee-fox/geefox/",
-    "https://objects.githubusercontent.com/",
-    "https://release-assets.githubusercontent.com/",
-)
+
+def _allowed_download_prefixes() -> tuple[str, ...]:
+    prefixes = [
+        "https://objects.githubusercontent.com/",
+        "https://release-assets.githubusercontent.com/",
+    ]
+    if DEFAULT_MANIFEST_URL:
+        parsed = urlparse(DEFAULT_MANIFEST_URL)
+        if parsed.scheme and parsed.netloc:
+            prefixes.append(f"{parsed.scheme}://{parsed.netloc}/")
+    return tuple(prefixes)
+
 _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 _URL_RE = re.compile(r"https?://[^\s)]+", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 _TARGET_ASSET_PATTERNS: dict[str, re.Pattern[str]] = {
-    "win32-x64": re.compile(r"^GeeFox-Desktop-.+-Windows-x64\.exe$", re.IGNORECASE),
-    "win32-arm64": re.compile(r"^GeeFox-Desktop-.+-Windows-arm64\.exe$", re.IGNORECASE),
-    "darwin-arm64": re.compile(r"^GeeFox-Desktop-.+-macOS-AppleSilicon-arm64\.dmg$", re.IGNORECASE),
-    "darwin-x64": re.compile(r"^GeeFox-Desktop-.+-macOS-Intel-x64\.dmg$", re.IGNORECASE),
-    "linux-x64-appimage": re.compile(r"^GeeFox-Desktop-.+-Linux-x64\.AppImage$", re.IGNORECASE),
-    "linux-x64-deb": re.compile(r"^GeeFox-Desktop-.+-Linux-x64\.deb$", re.IGNORECASE),
-    "linux-arm64-appimage": re.compile(r"^GeeFox-Desktop-.+-Linux-arm64\.AppImage$", re.IGNORECASE),
-    "linux-arm64-deb": re.compile(r"^GeeFox-Desktop-.+-Linux-arm64\.deb$", re.IGNORECASE),
+    "win32-x64": re.compile(r"^DsCrawler-Desktop-.+-Windows-x64\.exe$", re.IGNORECASE),
+    "win32-arm64": re.compile(r"^DsCrawler-Desktop-.+-Windows-arm64\.exe$", re.IGNORECASE),
+    "darwin-arm64": re.compile(r"^DsCrawler-Desktop-.+-macOS-AppleSilicon-arm64\.dmg$", re.IGNORECASE),
+    "darwin-x64": re.compile(r"^DsCrawler-Desktop-.+-macOS-Intel-x64\.dmg$", re.IGNORECASE),
+    "linux-x64-appimage": re.compile(r"^DsCrawler-Desktop-.+-Linux-x64\.AppImage$", re.IGNORECASE),
+    "linux-x64-deb": re.compile(r"^DsCrawler-Desktop-.+-Linux-x64\.deb$", re.IGNORECASE),
+    "linux-arm64-appimage": re.compile(r"^DsCrawler-Desktop-.+-Linux-arm64\.AppImage$", re.IGNORECASE),
+    "linux-arm64-deb": re.compile(r"^DsCrawler-Desktop-.+-Linux-arm64\.deb$", re.IGNORECASE),
 }
 
 
@@ -108,7 +116,7 @@ def _is_localhost_url(url: str) -> bool:
 
 
 def is_allowed_download_url(url: str, manifest_override: str | None = None) -> bool:
-    if any(url.startswith(prefix) for prefix in _ALLOWED_DOWNLOAD_PREFIXES):
+    if any(url.startswith(prefix) for prefix in _allowed_download_prefixes()):
         return True
     if manifest_override and _is_localhost_url(manifest_override) and _is_localhost_url(url):
         return urlparse(url).port == urlparse(manifest_override).port
@@ -199,7 +207,7 @@ class DesktopUpdaterService:
         return httpx.AsyncClient(proxy=proxy_url, trust_env=True, follow_redirects=True, timeout=timeout)
 
     async def _fetch_manifest(self, client: httpx.AsyncClient, target_key: str) -> dict[str, Any]:
-        override = (os.environ.get("GEEFOX_UPDATE_MANIFEST_URL") or "").strip() or None
+        override = (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip() or None
         primary_url = override or DEFAULT_MANIFEST_URL
 
         last_exc: Exception | None = None
@@ -223,9 +231,11 @@ class DesktopUpdaterService:
         raise last_exc
 
     async def _fetch_from_github_api(self, client: httpx.AsyncClient, target_key: str) -> dict[str, Any]:
+        if not GITHUB_API_LATEST_URL:
+            raise ValueError("未配置更新源。")
         resp = await client.get(
             GITHUB_API_LATEST_URL,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "GeeFox-Desktop-Updater"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "DsCrawler-Desktop-Updater"},
         )
         resp.raise_for_status()
         rel = resp.json()
@@ -256,7 +266,7 @@ class DesktopUpdaterService:
             "version": version,
             "tag": tag or f"v{version}",
             "publishedAt": rel.get("published_at") or "",
-            "releaseUrl": rel.get("html_url") or "https://github.com/gee-fox/geefox/releases",
+            "releaseUrl": rel.get("html_url") or "",
             "notesZh": notes_zh,
             "notesEn": notes_en,
             "asset": {
@@ -282,7 +292,7 @@ class DesktopUpdaterService:
             "version": version,
             "tag": tag,
             "publishedAt": str(data.get("publishedAt") or ""),
-            "releaseUrl": str(data.get("releaseUrl") or "https://github.com/gee-fox/geefox/releases"),
+            "releaseUrl": str(data.get("releaseUrl") or ""),
             "notesZh": str(data.get("notesZh") or ""),
             "notesEn": str(data.get("notesEn") or ""),
             "asset": {
@@ -312,6 +322,21 @@ class DesktopUpdaterService:
         source: str = "manual",
     ) -> dict[str, Any]:
         mode = "direct" if network_mode == "direct" else "system"
+        if not (DEFAULT_MANIFEST_URL or (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip()):
+            self._state.update(
+                {
+                    "status": "error",
+                    "source": source,
+                    "currentVersion": current_version,
+                    "targetKey": target_key,
+                    "networkMode": mode,
+                    "error": "软件更新未配置（此构建已停用自动更新）。",
+                    "errorDetail": None,
+                    "retryAttempt": 0,
+                    "retryTotal": 0,
+                }
+            )
+            return self.snapshot()
         async with self._lock:
             if self._download_task is not None and not self._download_task.done():
                 self._state["networkMode"] = mode
@@ -409,7 +434,7 @@ class DesktopUpdaterService:
                 return self.snapshot()
             asset = latest["asset"]
             url = str(asset.get("url") or "")
-            override = (os.environ.get("GEEFOX_UPDATE_MANIFEST_URL") or "").strip() or None
+            override = (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip() or None
             if not is_allowed_download_url(url, override):
                 raise ValueError("拦截到非官方受信任域名，已拒绝下载安装包。")
             dest = self._safe_installer_dest(latest["version"], asset["file"])

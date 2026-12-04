@@ -362,7 +362,7 @@ def _deliver_redis_stream_sync(
     wrap_envelope: bool,
     emitted_at: str,
 ) -> str:
-    stream_key = str(cfg.get("streamKey") or "").strip() or dataset_name or "geefox:records"
+    stream_key = str(cfg.get("streamKey") or "").strip() or dataset_name or "dscrawler:records"
     raw_max_len = cfg.get("maxLen")
     max_len = int(raw_max_len) if raw_max_len not in (None, "", 0, "0") else None
 

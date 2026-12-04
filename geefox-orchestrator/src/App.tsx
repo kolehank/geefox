@@ -26,7 +26,7 @@ import { useI18n } from "@/i18n";
 async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
   try {
     const response = await fetch(`/api/${service}/health`, { signal, cache: "no-store" });
-    return response.ok && (await response.json()).service === `geefox-${service}`;
+    return response.ok && (await response.json()).service === `dscrawler-${service}`;
   } catch {
     return false;
   }
@@ -191,7 +191,7 @@ export function App() {
     <div className="workbench">
       <header className="workbench-header">
         <div className="workbench-identity">
-          <div className="workbench-brand"><span className="brand-mark"><img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" /></span><h1>GeeFox</h1></div>
+          <div className="workbench-brand"><span className="brand-mark"><img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" /></span><h1>DsCrawler</h1></div>
           <label className="workflow-name">
             <span className="sr-only">{t("工作流名称")}</span>
             <Input value={workflow.name} disabled={busy} spellCheck={false}
@@ -263,9 +263,9 @@ export function App() {
         </section>
 
         <aside id="workflow-agent" className="floating-panel agent-panel" data-canvas-obstacle hidden={!showAgent} aria-labelledby="agent-panel-title">
-          <div className="agent-resize" role="separator" tabIndex={0} aria-label={t("调整 GeeFox Agent 面板宽度")}
+          <div className="agent-resize" role="separator" tabIndex={0} aria-label={t("调整 DsCrawler Agent 面板宽度")}
             aria-orientation="vertical" aria-valuemin={minAgentWidth} aria-valuemax={maxAgentWidth} aria-valuenow={shownAgentWidth}
-            data-tooltip={t("拖动调整 GeeFox Agent 宽度")}
+            data-tooltip={t("拖动调整 DsCrawler Agent 宽度")}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -287,7 +287,7 @@ export function App() {
         </aside>
         {(!showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label={t("运行中")} />
+          <Sparkles size={17} aria-hidden="true" /> DsCrawler Agent {agentEditing ? <span className="agent-working" aria-label={t("运行中")} />
             : agentFailed && <span className="agent-working" data-failed aria-label={t("上次运行失败")} />}
         </StudioButton>}
 
@@ -321,7 +321,7 @@ export function App() {
             </StudioButton>
             <section id="workflow-diagnostics" className="floating-panel diagnostic-popover" aria-label={t("流程诊断")}
               data-open={diagnosticsOpen} inert={!diagnosticsOpen}>
-              <div className="flex flex-wrap gap-3"><ServiceStatus name="Actuator" online={actuatorOnline} /><ServiceStatus name="GeeFox Agent" online={agentOnline} /></div>
+              <div className="flex flex-wrap gap-3"><ServiceStatus name="Actuator" online={actuatorOnline} /><ServiceStatus name="DsCrawler Agent" online={agentOnline} /></div>
               <ul>
                 {!issues.length && <li>{t("未发现静态问题")}</li>}
                 {issues.map((issue, index) => (

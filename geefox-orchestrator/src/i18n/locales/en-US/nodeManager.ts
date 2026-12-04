@@ -6,7 +6,7 @@ export const ORCHESTRATOR_NODE_MANAGER_EN_US: Record<string, string> = {
   "配置异常": "Config Error",
   "已停用": "Disabled",
   "缺少依赖": "Missing Dependency",
-  "GeeFox 基础包": "GeeFox Core",
+  "DsCrawler 基础包": "DsCrawler Core",
   "官方扩展包": "Official Extension",
   "本地自定义 (.gfn)": "Local Custom (.gfn)",
   "节点社区": "Node Community",
@@ -71,7 +71,7 @@ export const ORCHESTRATOR_NODE_MANAGER_EN_US: Record<string, string> = {
   "节点社区占位": "Node community placeholder",
   "在线扩展中心": "Online Extension Hub",
   "节点社区 · 功能暂未上线": "Node Community · Coming Soon",
-  "官方正在建设 GeeFox 在线节点社区，未来将支持在线浏览社区/官方节点包、一键安装更新与版本兼容检查。": "GeeFox is building an online node community to browse community and official packages, install updates in one click, and verify version compatibility.",
+  "官方正在建设 DsCrawler 在线节点社区，未来将支持在线浏览社区/官方节点包、一键安装更新与版本兼容检查。": "DsCrawler is building an online node community to browse community and official packages, install updates in one click, and verify version compatibility.",
   "当前您可通过向导创建本地自定义节点，或导入本地": "Right now, you can build local custom nodes with the wizard or import local",
   "节点包文件使用。": "package files.",
   "创建自定义节点 / 包": "Create Custom Node / Package",
@@ -372,8 +372,8 @@ export const ORCHESTRATOR_NODE_MANAGER_EN_US: Record<string, string> = {
   "安装到本地节点管理器": "Install to Node Manager",
 
   // Built-in & common extension packages (names, descriptions, schema titles, fields, options)
-  "GeeFox 核心节点包": "GeeFox Core Package",
-  "GeeFox 基础节点包": "GeeFox Core Package",
+  "DsCrawler 核心节点包": "DsCrawler Core Package",
+  "DsCrawler 基础节点包": "DsCrawler Core Package",
   "核心基础包": "Core Package",
   "核心基础节点": "Core Nodes",
   "包含流程触发、变量处理、条件分支、循环、浏览器交互、HTTP 请求等核心内置节点。": "Includes core built-in nodes for workflow triggers, variables, branching, loops, browser automation, and HTTP requests.",
@@ -411,7 +411,7 @@ export const ORCHESTRATOR_NODE_MANAGER_EN_US: Record<string, string> = {
   "过期时间（秒）": "Expiration (seconds)",
   "键前缀": "Key Prefix",
   "SQLite 文件路径": "SQLite File Path",
-  "例如：geefox:": "e.g., geefox:",
+  "例如：dscrawler:": "e.g., dscrawler:",
 
   // LLM Model
   "AI 大模型": "LLM Model",

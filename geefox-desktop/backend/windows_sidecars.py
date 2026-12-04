@@ -64,7 +64,7 @@ def _job_name(token: str, role: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{32}", token) or role not in ROLES:
         raise ValueError("Invalid Desktop sidecar identity")
     job_id = sha256(f"geefox-desktop-job:{token}".encode("ascii")).hexdigest()[:32]
-    return f"Local\\GeeFoxDesktop-{job_id}-{role}"
+    return f"Local\\DsCrawlerDesktop-{job_id}-{role}"
 
 
 def contain_sidecar(token: str | None, role: str) -> None:
@@ -87,13 +87,13 @@ def contain_sidecar(token: str | None, role: str) -> None:
         if job:
             api.CloseHandle(job)
         logging.getLogger(__name__).warning("Could not contain the Desktop %s process: %s", role, exc)
-    if os.environ.get("GEEFOX_DESKTOP_OWNER_PID"):
+    if os.environ.get("DSCRAWLER_DESKTOP_OWNER_PID"):
         threading.Thread(target=_watch_desktop_owner, args=(api,), daemon=True).start()
 
 
 def _watch_desktop_owner(api) -> None:
     try:
-        owner_pid = int(os.environ.get("GEEFOX_DESKTOP_OWNER_PID", "0"))
+        owner_pid = int(os.environ.get("DSCRAWLER_DESKTOP_OWNER_PID", "0"))
         if not owner_pid:
             return
         owner = api.OpenProcess(0x100000, False, owner_pid)  # SYNCHRONIZE
@@ -141,4 +141,4 @@ def terminate_sidecars(token: str) -> None:
 
 
 if __name__ == "__main__":
-    terminate_sidecars(os.environ["GEEFOX_DESKTOP_SHUTDOWN_TOKEN"])
+    terminate_sidecars(os.environ["DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN"])

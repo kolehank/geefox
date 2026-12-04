@@ -511,7 +511,7 @@ code, kbd { font-family: var(--font-mono); }
 .edge-insert { position: absolute; z-index: 8; transform: translate(-50%, -50%); display: grid; place-items: center;
   width: 23px; height: 23px; border-radius: 50%; color: var(--accent-ink); background: var(--surface); border: 1px solid var(--accent); }
 .edge-insert:hover { background: var(--accent-soft); }
-.geefox-flow-node { cursor: grab; }
+.dscrawler-flow-node { cursor: grab; }
 .flow-card {
   position: relative;
   width: 240px;
@@ -604,7 +604,7 @@ code, kbd { font-family: var(--font-mono); }
 .flow-container-branches span { height: 24px; line-height: 24px; }
 .container-add { min-height: 28px; font-size: 11px; padding: 0 8px; }
 .container-resize { position: absolute; right: 2px; bottom: 2px; width: 24px; height: 24px; touch-action: none; cursor: nwse-resize; }
-.geefox-flow-node .container-resize { cursor: nwse-resize; }
+.dscrawler-flow-node .container-resize { cursor: nwse-resize; }
 .container-resize::after { content: ""; position: absolute; right: 2px; bottom: 2px; width: 9px; height: 9px; border-right: 2px solid var(--accent); border-bottom: 2px solid var(--accent); border-radius: 0 0 2px; }
 .flowgram-editor .workflow-port-render { cursor: crosshair; }
 .canvas-controls, .canvas-minimap {
@@ -1529,12 +1529,12 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
 .preview-resize-handle:hover, .preview-resize-handle:focus-visible { background: var(--accent-soft); color: var(--accent-ink); }
 .preview-resize-handle:focus-visible { outline-offset: -2px; }
 .header-actions .theme-switch { margin-left: 3px; }
-:where(.geefox-button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-:where(.geefox-button) > svg { flex-shrink: 0; }
-.geefox-button:disabled { cursor: default; }
-.geefox-button.library-node { display: grid; width: 100%; }
-.geefox-button.library-group-label { justify-content: flex-start; width: 100%; }
-.geefox-button.debug-toggle { padding: 0 5px; }
+:where(.dscrawler-button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+:where(.dscrawler-button) > svg { flex-shrink: 0; }
+.dscrawler-button:disabled { cursor: default; }
+.dscrawler-button.library-node { display: grid; width: 100%; }
+.dscrawler-button.library-group-label { justify-content: flex-start; width: 100%; }
+.dscrawler-button.debug-toggle { padding: 0 5px; }
 .menu-tabs .arco-tabs-content { display: none; }
 .menu-tabs .arco-tabs-header-title { margin: 0 2px; padding: 8px; }
 .menu-tabs .arco-tabs-header-title span { white-space: nowrap; }

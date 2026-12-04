@@ -88,7 +88,7 @@ function draftFromProfile(item: DesktopProxyProfile): ProxyFormDraft {
 }
 
 function broadcastProxyUpdate() {
-  window.dispatchEvent(new CustomEvent("geefox:proxies-updated"));
+  window.dispatchEvent(new CustomEvent("dscrawler:proxies-updated"));
 }
 
 const PROXY_PAGE_SIZE = 20;

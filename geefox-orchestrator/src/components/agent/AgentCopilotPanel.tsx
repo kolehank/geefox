@@ -67,7 +67,7 @@ function formatThreadTime(iso: string): string {
   });
 }
 
-const STORAGE_KEY = "geefox_llm_config_v1";
+const STORAGE_KEY = "dscrawler_llm_config_v1";
 
 const MARKDOWN_PLUGINS = [remarkGfm];
 const QUICK_PROMPT_KEYS = [
@@ -365,7 +365,7 @@ function ScheduleActionCard({
 
   const openScheduleList = () => {
     const sid = typeof createdRecord?.id === "string" ? createdRecord.id : undefined;
-    window.dispatchEvent(new CustomEvent("geefox:navigate", { detail: { page: "schedules", scheduleId: sid } }));
+    window.dispatchEvent(new CustomEvent("dscrawler:navigate", { detail: { page: "schedules", scheduleId: sid } }));
   };
 
   const openScheduleEditor = () => {
@@ -378,7 +378,7 @@ function ScheduleActionCard({
         }
       : undefined;
     window.dispatchEvent(
-      new CustomEvent("geefox:open-schedule-modal", {
+      new CustomEvent("dscrawler:open-schedule-modal", {
         detail: sid
           ? { scheduleId: sid, ruleId: payload.ruleId }
           : { ruleId: payload.ruleId, initialDraft: draftWithProxy },
@@ -470,7 +470,7 @@ function ScheduleActionCard({
         summary: data.summary,
         nextRuns: data.previewRuns || (data.nextRunAt ? [data.nextRunAt] : []),
       });
-      window.dispatchEvent(new CustomEvent("geefox:schedules-changed", { detail: data }));
+      window.dispatchEvent(new CustomEvent("dscrawler:schedules-changed", { detail: data }));
     } catch (err) {
       setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("创建计划任务失败，请重试。"));
     } finally {
@@ -779,7 +779,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   const [hasServerKey, setHasServerKey] = useState(false);
   const [llmCfg, setLlmCfg] = useState<LLMFormConfig>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(STORAGE_KEY.replace("dscrawler", "geefox"));
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore
@@ -879,7 +879,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         <div className="flex items-center gap-2 min-w-0">
           <span className="node-symbol"><Sparkles size={17} aria-hidden="true" /></span>
           <div className="min-w-0 truncate">
-            <h2 id="agent-panel-title" className="text-sm font-semibold text-slate-100">GeeFox Agent</h2>
+            <h2 id="agent-panel-title" className="text-sm font-semibold text-slate-100">DsCrawler Agent</h2>
             <div className="text-[10px] text-slate-400 truncate">
               <span className="font-mono">{llmCfg.model}</span> · {keyReady ? t("已就绪") : t("待配 API Key")}
             </div>
@@ -922,7 +922,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           >
             <Settings2 size={17} />
           </StudioButton>
-          <StudioButton className="studio-icon-button" aria-label={t("收起 GeeFox Agent")} title={t("收起 GeeFox Agent")}
+          <StudioButton className="studio-icon-button" aria-label={t("收起 DsCrawler Agent")} title={t("收起 DsCrawler Agent")}
             aria-controls="workflow-agent" aria-expanded={true} onClick={onCollapse}><PanelRightClose size={17} /></StudioButton>
         </div>
       </div>
@@ -988,9 +988,9 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
       {/* Chat & Recon Stream */}
       <div ref={scrollRef} className="copilot-feed">
-        {!feed.length && <section className="copilot-welcome" aria-label={t("GeeFox Agent 简介")}>
+        {!feed.length && <section className="copilot-welcome" aria-label={t("DsCrawler Agent 简介")}>
           <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
-          <h3>GeeFox Agent</h3>
+          <h3>DsCrawler Agent</h3>
           <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
         </section>}
         {feed.map((msg) => (

@@ -167,33 +167,33 @@ def create_desktop_agent(actuator_url: str):
 
 
 def main() -> None:
-    contain_sidecar(os.environ.get("GEEFOX_DESKTOP_AGENT_SHUTDOWN_TOKEN"), "agent")
-    parser = argparse.ArgumentParser(prog="geefox-desktop-agent")
+    contain_sidecar(os.environ.get("DSCRAWLER_DESKTOP_AGENT_SHUTDOWN_TOKEN"), "agent")
+    parser = argparse.ArgumentParser(prog="dscrawler-desktop-agent")
     parser.add_argument("--actuator-url", required=True)
     parser.add_argument("--port", type=int, default=8786)
     args = parser.parse_args()
     app = create_desktop_agent(args.actuator_url)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=2))
-    shutdown_token = os.environ.get("GEEFOX_DESKTOP_AGENT_SHUTDOWN_TOKEN")
+    shutdown_token = os.environ.get("DSCRAWLER_DESKTOP_AGENT_SHUTDOWN_TOKEN")
 
     def authorize(token: str) -> None:
         if not shutdown_token or not compare_digest(token.encode(), shutdown_token.encode()):
             raise HTTPException(status_code=403)
 
     @app.get("/__desktop__/health")
-    async def desktop_health(x_geefox_agent_challenge: str = Header(default="", max_length=32)) -> dict[str, str]:
-        if not shutdown_token or len(x_geefox_agent_challenge) != 32:
+    async def desktop_health(x_dscrawler_agent_challenge: str = Header(default="", max_length=32)) -> dict[str, str]:
+        if not shutdown_token or len(x_dscrawler_agent_challenge) != 32:
             raise HTTPException(status_code=403)
-        proof = digest(shutdown_token.encode(), f"geefox-desktop-agent:{x_geefox_agent_challenge}".encode(), "sha256")
-        return {"service": "geefox-desktop-agent", "proof": proof.hex()}
+        proof = digest(shutdown_token.encode(), f"dscrawler-desktop-agent:{x_dscrawler_agent_challenge}".encode(), "sha256")
+        return {"service": "dscrawler-desktop-agent", "proof": proof.hex()}
 
     @app.post("/__desktop__/shutdown", status_code=204)
-    async def shutdown(x_geefox_agent_shutdown: str = Header(default="")) -> None:
-        authorize(x_geefox_agent_shutdown)
+    async def shutdown(x_dscrawler_agent_shutdown: str = Header(default="")) -> None:
+        authorize(x_dscrawler_agent_shutdown)
         server.should_exit = True
 
     with bind_sidecar_socket("127.0.0.1", args.port) as listener:
-        write_sidecar_status(os.environ.get("GEEFOX_AGENT_BOOT_STATUS"), "listening", listener.getsockname()[1])
+        write_sidecar_status(os.environ.get("DSCRAWLER_AGENT_BOOT_STATUS"), "listening", listener.getsockname()[1])
         server.run(sockets=[listener])
 
 

@@ -15,10 +15,10 @@ function preferredPort(value, fallback) {
   const port = value?.trim() ? Number(value) : NaN;
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback;
 }
-const backendPreferredPort = preferredPort(process.env.GEEFOX_DESKTOP_PORT, 8785);
-const agentPreferredPort = preferredPort(process.env.GEEFOX_DESKTOP_AGENT_PORT, 8786);
+const backendPreferredPort = preferredPort(process.env.DSCRAWLER_DESKTOP_PORT, 8785);
+const agentPreferredPort = preferredPort(process.env.DSCRAWLER_DESKTOP_AGENT_PORT, 8786);
 const localOrigin = (port) => `http://127.0.0.1:${port}`;
-const desktopShutdownToken = process.env.GEEFOX_DESKTOP_SHUTDOWN_TOKEN || randomUUID().replaceAll("-", "");
+const desktopShutdownToken = process.env.DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN || randomUUID().replaceAll("-", "");
 const agentShutdownToken = desktopShutdownToken;
 const requestedUserData = app.commandLine.getSwitchValue("user-data-dir");
 if (requestedUserData && path.isAbsolute(requestedUserData)) {
@@ -33,8 +33,8 @@ const languagePreferencePath = path.join(app.getPath("userData"), "window-langua
 const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration.txt");
 const launchOnStartupPath = path.join(app.getPath("userData"), "launch-on-startup.txt");
 const launchedHidden = process.argv.includes("--autostart-hidden");
-const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.GEEFOX_DESKTOP_DEV === "1");
-const UI_DEV_URL = process.env.GEEFOX_UI_URL || "http://127.0.0.1:5174";
+const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.DSCRAWLER_DESKTOP_DEV === "1");
+const UI_DEV_URL = process.env.DSCRAWLER_UI_URL || "http://127.0.0.1:5174";
 const iconFileName = process.platform === "win32" ? "icon.ico" : "icon.png";
 const windowIconPath = app.isPackaged
   ? path.join(resourcesRoot, iconFileName)
@@ -115,8 +115,8 @@ try {
 } catch { /* An unset preference defaults to disabled. */ }
 
 function recordBootBench(label) {
-  const benchLog = process.env.GEEFOX_BOOT_BENCH_LOG;
-  const benchT0 = process.env.GEEFOX_BOOT_T0;
+  const benchLog = process.env.DSCRAWLER_BOOT_BENCH_LOG;
+  const benchT0 = process.env.DSCRAWLER_BOOT_T0;
   if (!benchLog || !benchT0) return;
   const t0 = Number(benchT0);
   if (!Number.isFinite(t0)) return;
@@ -177,7 +177,7 @@ const MAIN_I18N = {
     backendUnavailable: "桌面服务暂不可用，请稍后重试。",
     otherDataDir: "运行中的桌面服务使用了其他数据目录。",
     stopBackendFailed: "无法安全关闭当前桌面服务。",
-    stopAgentFailed: "无法安全关闭 GeeFox Agent。",
+    stopAgentFailed: "无法安全关闭 DsCrawler Agent。",
     sidecarsTimeout: "后台服务未能及时关闭，数据目录保持原样。",
     invalidInstallerPath: "无效的安装包路径。",
     installerMustBeAbsolute: "安装包路径必须为绝对路径。",
@@ -200,9 +200,9 @@ const MAIN_I18N = {
     cleanupChildren: "正在清理后台子进程",
     updLaunching: "正在准备更新 · 即将启动安装包",
     cleanupDone: "正在完成退出清理",
-    exitingApp: "正在退出 GeeFox Desktop",
+    exitingApp: "正在退出 DsCrawler Desktop",
     migratingWait: "正在迁移数据，请稍候。",
-    bootingWait: "GeeFox 后台服务正在启动中，请稍候重试。",
+    bootingWait: "DsCrawler 后台服务正在启动中，请稍候重试。",
     invalidStartupParam: "无效的开机自启动参数。",
     startupUpdateFailed: "无法修改开机自启动设置。",
     cannotPickBrowserExe: "当前无法选择浏览器可执行文件。",
@@ -229,7 +229,7 @@ const MAIN_I18N = {
     backendUnavailable: "Desktop service is temporarily unavailable. Please try again later.",
     otherDataDir: "The running desktop service is using another data directory.",
     stopBackendFailed: "Unable to safely stop the active desktop service.",
-    stopAgentFailed: "Unable to safely stop GeeFox Agent.",
+    stopAgentFailed: "Unable to safely stop DsCrawler Agent.",
     sidecarsTimeout: "Background services did not stop in time; the data directory remains unchanged.",
     invalidInstallerPath: "Invalid installer path.",
     installerMustBeAbsolute: "Installer path must be absolute.",
@@ -252,9 +252,9 @@ const MAIN_I18N = {
     cleanupChildren: "Cleaning up background workers",
     updLaunching: "Preparing update · Launching installer",
     cleanupDone: "Finalizing exit cleanup",
-    exitingApp: "Exiting GeeFox Desktop",
+    exitingApp: "Exiting DsCrawler Desktop",
     migratingWait: "Migrating data, please wait.",
-    bootingWait: "GeeFox backend service is starting up, please try again shortly.",
+    bootingWait: "DsCrawler backend service is starting up, please try again shortly.",
     invalidStartupParam: "Invalid launch-on-startup parameter.",
     startupUpdateFailed: "Unable to update launch-on-startup setting.",
     cannotPickBrowserExe: "Cannot select a browser executable right now.",
@@ -308,7 +308,7 @@ function setupSystemTray() {
   if (process.platform !== "win32") return;
   try {
     tray = new Tray(windowIconPath);
-    tray.setToolTip("GeeFox Desktop");
+    tray.setToolTip("DsCrawler Desktop");
     rebuildSystemTrayMenu();
     tray.on("right-click", () => {
       rebuildSystemTrayMenu();
@@ -398,8 +398,8 @@ function resolvePythonBin() {
     const bundled = resolveBundledPythonBin();
     if (bundled) return bundled;
   }
-  if (process.env.GEEFOX_PYTHON_PATH && fs.existsSync(process.env.GEEFOX_PYTHON_PATH)) {
-    return process.env.GEEFOX_PYTHON_PATH;
+  if (process.env.DSCRAWLER_PYTHON_PATH && fs.existsSync(process.env.DSCRAWLER_PYTHON_PATH)) {
+    return process.env.DSCRAWLER_PYTHON_PATH;
   }
   const candidates = [
     path.join(resourcesRoot, "python", "python.exe"),
@@ -496,7 +496,7 @@ async function stopSidecarsForDataMigration(expectedSource) {
   }
   const backendPid = readBackendBootStage()?.pid;
   const response = await fetch(`${localOrigin(port)}/desktop/shutdown`, {
-    method: "POST", headers: { "X-Geefox-Desktop-Shutdown": desktopShutdownToken }, signal: AbortSignal.timeout(3000),
+    method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken }, signal: AbortSignal.timeout(3000),
   });
   if (!response.ok) throw new Error(mt("stopBackendFailed"));
 
@@ -548,10 +548,10 @@ async function isDesktopBackendAlive() {
       const challenge = randomUUID().replaceAll("-", "");
       const proof = createHmac("sha256", desktopShutdownToken).update(`geefox-desktop:${challenge}`).digest("hex");
       const resp = await fetch(`${localOrigin(status.port)}/desktop/health`, {
-        headers: { "X-Geefox-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
+        headers: { "X-Dscrawler-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
       });
       const info = resp.ok ? await resp.json() : null;
-      backendReady = info?.service === "geefox-desktop" && info.proof === proof;
+      backendReady = info?.service === "dscrawler-desktop" && info.proof === proof;
       if (backendReady) {
         backendPort = status.port;
         lastHealthError = "";
@@ -603,7 +603,7 @@ async function stopRemainingWorkers() {
       const python = lastPythonEnv?.pythonBin || resolvePythonBin();
       const script = path.join(resolveUnpackedBackendDir(), "windows_sidecars.py");
       await execFileAsync(python, ["-X", "utf8", "-B", script], {
-        env: { ...process.env, GEEFOX_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken },
+        env: { ...process.env, DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken },
         windowsHide: true, timeout: 8000,
       });
     } catch (error) {
@@ -669,7 +669,7 @@ function emitShutdownProgress(pct, label) {
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) {
     return;
   }
-  mainWindow.webContents.send("geefox:shutdown-progress", { pct, label });
+  mainWindow.webContents.send("dscrawler:shutdown-progress", { pct, label });
 }
 
 function getDesktopUpdateRuntime() {
@@ -741,7 +741,7 @@ async function launchDownloadedInstaller(installerPath, installKind) {
     const currentAppImage = process.env.APPIMAGE;
     if (currentAppImage && path.isAbsolute(currentAppImage)) {
       const helperScript = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; cp -f "$2" "$3" && chmod +x "$3" && nohup "$3" >/dev/null 2>&1 &';
-      const child = spawn("/bin/sh", ["-c", helperScript, "geefox-updater", String(process.pid), installerPath, currentAppImage], {
+      const child = spawn("/bin/sh", ["-c", helperScript, "dscrawler-updater", String(process.pid), installerPath, currentAppImage], {
         detached: true,
         stdio: "ignore",
       });
@@ -795,7 +795,7 @@ async function requestQuit(options = {}) {
     await Promise.allSettled([
       isDesktopBackendAlive().then((alive) => alive
         ? fetch(`${localOrigin(backendPort)}/desktop/shutdown`, {
-            method: "POST", headers: { "X-Geefox-Desktop-Shutdown": desktopShutdownToken },
+            method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken },
             redirect: "error", signal: AbortSignal.timeout(1000),
           }) : null),
       shutdownOwnedAgent(800),
@@ -880,13 +880,13 @@ async function shutdownOwnedAgent(timeoutMs) {
   const port = readAgentPort();
   if (!port) return null;
   const challenge = randomUUID().replaceAll("-", "");
-  const proof = createHmac("sha256", agentShutdownToken).update(`geefox-desktop-agent:${challenge}`).digest("hex");
+  const proof = createHmac("sha256", agentShutdownToken).update(`dscrawler-desktop-agent:${challenge}`).digest("hex");
   const health = await fetch(`${localOrigin(port)}/__desktop__/health`, {
-    headers: { "X-Geefox-Agent-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+    headers: { "X-Dscrawler-Agent-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
   if (!health.ok || (await health.json()).proof !== proof) return null;
   return fetch(`${localOrigin(port)}/__desktop__/shutdown`, {
-    method: "POST", headers: { "X-Geefox-Agent-Shutdown": agentShutdownToken },
+    method: "POST", headers: { "X-Dscrawler-Agent-Shutdown": agentShutdownToken },
     redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
 }
@@ -911,8 +911,8 @@ function startAgentSidecarOnce() {
       ["-X", "utf8", "-B", "-m", "backend.agent_server", "--port", String(agentPreferredPort), "--actuator-url", localOrigin(backendPort)],
       {
         cwd: userDataDir,
-        env: { ...baseEnv, GEEFOX_DESKTOP_AGENT_SHUTDOWN_TOKEN: agentShutdownToken, GEEFOX_AGENT_BOOT_STATUS: agentStatusPath,
-          GEEFOX_DESKTOP_OWNER_PID: String(process.pid) },
+        env: { ...baseEnv, DSCRAWLER_DESKTOP_AGENT_SHUTDOWN_TOKEN: agentShutdownToken, DSCRAWLER_AGENT_BOOT_STATUS: agentStatusPath,
+          DSCRAWLER_DESKTOP_OWNER_PID: String(process.pid) },
         stdio: agentLogFd !== null ? ["ignore", agentLogFd, agentLogFd] : "ignore",
         windowsHide: true,
       },
@@ -1016,8 +1016,8 @@ async function startBackendSidecar() {
     ["-X", "utf8", "-B", serverScript, "--port", String(backendPreferredPort), "--data-dir", userDataDir],
     {
       cwd: backendParent,
-      env: { ...baseEnv, GEEFOX_BACKEND_BOOT_STATUS: bootStatusPath, GEEFOX_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken,
-        GEEFOX_DESKTOP_OWNER_PID: String(process.pid) },
+      env: { ...baseEnv, DSCRAWLER_BACKEND_BOOT_STATUS: bootStatusPath, DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken,
+        DSCRAWLER_DESKTOP_OWNER_PID: String(process.pid) },
       stdio: backendLogFd !== null ? ["ignore", backendLogFd, backendLogFd] : "ignore",
       windowsHide: true,
     },
@@ -1229,7 +1229,7 @@ function registerGeefoxProtocol() {
             status: 200,
             headers: {
               "Content-Type": "application/json; charset=utf-8",
-              "X-Geefox-Source": "cache",
+              "X-Dscrawler-Source": "cache",
             },
           });
         }
@@ -1281,7 +1281,7 @@ function registerGeefoxProtocol() {
             status: 200,
             headers: {
               "Content-Type": "application/json; charset=utf-8",
-              "X-Geefox-Source": "live",
+              "X-Dscrawler-Source": "live",
             },
           });
         }
@@ -1303,7 +1303,7 @@ function registerGeefoxProtocol() {
             status: 200,
             headers: {
               "Content-Type": "application/json; charset=utf-8",
-              "X-Geefox-Source": "cache",
+              "X-Dscrawler-Source": "cache",
             },
           });
         }
@@ -1358,30 +1358,30 @@ function registerGeefoxProtocol() {
 }
 
 function setupWindowIpc() {
-  ipcMain.on("geefox:window-minimize", (event) => {
+  ipcMain.on("dscrawler:window-minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
-  ipcMain.on("geefox:window-toggle-maximize", (event) => {
+  ipcMain.on("dscrawler:window-toggle-maximize", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.on("geefox:window-close", (event) => {
+  ipcMain.on("dscrawler:window-close", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
   const isDesktopMainFrame = (event) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
     const url = new URL(event.senderFrame.url);
-    return isDev ? url.origin === new URL(UI_DEV_URL).origin : url.protocol === "geefox:" && url.hostname === "app";
+    return isDev ? url.origin === new URL(UI_DEV_URL).origin : url.protocol === "dscrawler:" && url.hostname === "app";
   };
-  ipcMain.on("geefox:backend-port", (event) => {
+  ipcMain.on("dscrawler:backend-port", (event) => {
     event.returnValue = isDesktopMainFrame(event) && backendReady ? backendPort : 0;
   });
-  ipcMain.on("geefox:system-locale", (event) => {
+  ipcMain.on("dscrawler:system-locale", (event) => {
     event.returnValue = isDesktopMainFrame(event) ? getSystemLanguageTag() : "";
   });
-  ipcMain.on("geefox:language", (event, lang) => {
+  ipcMain.on("dscrawler:language", (event, lang) => {
     if (!isDesktopMainFrame(event) || (lang !== "zh-CN" && lang !== "en-US" && lang !== "system")) return;
     try {
       fs.writeFileSync(languagePreferencePath, lang, "utf8");
@@ -1390,16 +1390,16 @@ function setupWindowIpc() {
     }
     rebuildSystemTrayMenu();
   });
-  ipcMain.on("geefox:splash-painted", (event) => {
+  ipcMain.on("dscrawler:splash-painted", (event) => {
     if (!isDesktopMainFrame(event)) return;
     onSplashPainted();
   });
-  ipcMain.on("geefox:shutdown-painted", (event) => {
+  ipcMain.on("dscrawler:shutdown-painted", (event) => {
     if (!isDesktopMainFrame(event)) return;
     shutdownPainted = true;
     flushShutdownPaintedWaiters();
   });
-  ipcMain.on("geefox:close-behavior", (event, behavior) => {
+  ipcMain.on("dscrawler:close-behavior", (event, behavior) => {
     if (!isDesktopMainFrame(event) || (behavior !== "minimize" && behavior !== "quit")) return;
     if (closeBehavior === behavior) return;
     closeBehavior = behavior;
@@ -1409,7 +1409,7 @@ function setupWindowIpc() {
       console.error("Could not persist the window close behavior:", error.message);
     }
   });
-  ipcMain.on("geefox:gpu-acceleration", (event, enabled) => {
+  ipcMain.on("dscrawler:gpu-acceleration", (event, enabled) => {
     if (!isDesktopMainFrame(event) || typeof enabled !== "boolean") return;
     if (gpuAcceleration === enabled) return;
     gpuAcceleration = enabled;
@@ -1419,7 +1419,7 @@ function setupWindowIpc() {
       console.error("Could not persist the GPU acceleration preference:", error.message);
     }
   });
-  ipcMain.handle("geefox:set-launch-on-startup", (event, enabled) => {
+  ipcMain.handle("dscrawler:set-launch-on-startup", (event, enabled) => {
     if (!isDesktopMainFrame(event) || typeof enabled !== "boolean") {
       return { error: mt("invalidStartupParam") };
     }
@@ -1445,7 +1445,7 @@ function setupWindowIpc() {
     const parent = path.dirname(resolved);
     return parent && fs.existsSync(parent) ? parent : undefined;
   };
-  ipcMain.handle("geefox:choose-browser-executable", async (event, defaultPath) => {
+  ipcMain.handle("dscrawler:choose-browser-executable", async (event, defaultPath) => {
     if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
       return { error: mt("cannotPickBrowserExe") };
     }
@@ -1464,7 +1464,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:choose-browser-profile-dir", async (event, defaultPath) => {
+  ipcMain.handle("dscrawler:choose-browser-profile-dir", async (event, defaultPath) => {
     if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
       return { error: mt("cannotPickBrowserDir") };
     }
@@ -1480,7 +1480,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:open-external-url", async (event, rawUrl) => {
+  ipcMain.handle("dscrawler:open-external-url", async (event, rawUrl) => {
     if (!isDesktopMainFrame(event)) return { error: mt("cannotOpenExternal") };
     try {
       if (typeof rawUrl !== "string") throw new Error(mt("invalidExternalUrl"));
@@ -1492,7 +1492,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:choose-data-directory", async (event) => {
+  ipcMain.handle("dscrawler:choose-data-directory", async (event) => {
     if (!isDesktopMainFrame(event) || dataMigrationRunning) return { error: mt("cannotPickDataDir") };
     selectedDataDirectory = null;
     try {
@@ -1506,7 +1506,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:check-data-directory", async (event, id) => {
+  ipcMain.handle("dscrawler:check-data-directory", async (event, id) => {
     const selection = selectedDataDirectory;
     if (!isDesktopMainFrame(event) || dataMigrationRunning || !selection || selection.id !== id) {
       return { error: mt("reselectMigrationDir") };
@@ -1520,7 +1520,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:migrate-data-directory", async (event, id) => {
+  ipcMain.handle("dscrawler:migrate-data-directory", async (event, id) => {
     if (!isDesktopMainFrame(event) || dataMigrationRunning || !selectedDataDirectory?.source || selectedDataDirectory.id !== id) {
       return { error: mt("reconfirmMigrationDir") };
     }
@@ -1553,11 +1553,11 @@ function setupWindowIpc() {
       else await startBackendSidecars();
     }
   });
-  ipcMain.handle("geefox:get-update-runtime", (event) => {
+  ipcMain.handle("dscrawler:get-update-runtime", (event) => {
     if (!isDesktopMainFrame(event)) return null;
     return getDesktopUpdateRuntime();
   });
-  ipcMain.handle("geefox:install-update", (event, payload) => {
+  ipcMain.handle("dscrawler:install-update", (event, payload) => {
     if (!isDesktopMainFrame(event) || dataMigrationRunning) {
       return { error: mt("cannotLaunchUpdater") };
     }
@@ -1576,7 +1576,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:reveal-file", (event, filePath) => {
+  ipcMain.handle("dscrawler:reveal-file", (event, filePath) => {
     if (!isDesktopMainFrame(event)) return { error: mt("cannotRevealFile") };
     try {
       const validPath = validateUpdateInstallerPath(filePath);
@@ -1609,7 +1609,7 @@ function createMainWindow() {
   const y = workArea.y + Math.round((workArea.height - height) / 2);
 
   mainWindow = new BrowserWindow({
-    title: "GeeFox Desktop",
+    title: "DsCrawler Desktop",
     icon: windowIconPath,
     x,
     y,
@@ -1715,14 +1715,14 @@ function createMainWindow() {
   };
   mainWindow.webContents.on("will-navigate", (event, rawUrl) => {
     const url = new URL(event.url ?? rawUrl);
-    if ((url.protocol === "geefox:" && url.hostname === "app" && ["/", "/index.html"].includes(url.pathname))
+    if ((url.protocol === "dscrawler:" && url.hostname === "app" && ["/", "/index.html"].includes(url.pathname))
       || (devOrigin !== null && url.origin === devOrigin)) return;
     event.preventDefault();
     openWebLink(url);
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const target = new URL(url);
-    const command = target.protocol === "geefox:" && target.hostname === "app" ? target.pathname : "";
+    const command = target.protocol === "dscrawler:" && target.hostname === "app" ? target.pathname : "";
     if (command === "/__win__/minimize") {
       mainWindow?.minimize();
       return { action: "deny" };
@@ -1747,7 +1747,7 @@ function createMainWindow() {
   const savedLang = readSavedLanguagePreference();
   if (savedLang !== "system") params.set("lang", savedLang);
   const query = params.size ? `?${params}` : "";
-  const targetUrl = isDev ? `${UI_DEV_URL}${query}` : `geefox://app/index.html${query}`;
+  const targetUrl = isDev ? `${UI_DEV_URL}${query}` : `dscrawler://app/index.html${query}`;
   void mainWindow.loadURL(targetUrl);
 }
 

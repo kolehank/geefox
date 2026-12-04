@@ -53,7 +53,7 @@ def validate_destination(user_data: Path, requested: Path) -> tuple[Path, Path]:
     if not target.is_dir() or any(target.iterdir()):
         raise ValueError("请选择空目录，迁移不会覆盖已有文件。")
     if not stat.S_ISREG(_plain_path(source / DATABASE).st_mode):
-        raise ValueError("当前目录没有可迁移的 GeeFox Desktop 数据库。")
+        raise ValueError("当前目录没有可迁移的 DsCrawler Desktop 数据库。")
     return source, target
 
 
@@ -120,7 +120,7 @@ def migrate(user_data: Path, requested: Path, expected_source: Path | None = Non
     if expected_source is not None and expected_source != source:
         raise ValueError("当前数据目录已变化，请重新选择目标目录。")
     source_id = _plain_path(source)
-    stage = Path(mkdtemp(prefix=".geefox-migration-", dir=target.parent))
+    stage = Path(mkdtemp(prefix=".dscrawler-migration-", dir=target.parent))
     installed = False
     try:
         with own_task_queue(source):

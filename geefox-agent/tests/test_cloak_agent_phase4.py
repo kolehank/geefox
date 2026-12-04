@@ -216,7 +216,7 @@ def test_dry_run_surfaces_cloak_engine_required_detail() -> None:
 
     @app.get("/desktop/health")
     async def _health():
-        return {"status": "ok", "service": "geefox-desktop"}
+        return {"status": "ok", "service": "dscrawler-desktop"}
 
     @app.put("/sessions/{sid}/leases/{lid}")
     async def _lease(sid: str, lid: str):

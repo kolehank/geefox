@@ -239,7 +239,7 @@ async def exec_net_notify(
     pvals = prof["values"]
 
     provider = str(pvals.get("provider") or "feishu")
-    title = str(resolve_value(cfg.get("title", "GeeFox 通知"), scope) or "GeeFox 通知")
+    title = str(resolve_value(cfg.get("title", "DsCrawler 通知"), scope) or "DsCrawler 通知")
     content = str(resolve_value(cfg.get("content", ""), scope) or "")
     fmt = str(resolve_value(cfg.get("format", "markdown"), scope) or "markdown")
     at_all = bool(resolve_value(cfg.get("atAll", False), scope))

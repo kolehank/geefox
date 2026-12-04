@@ -76,7 +76,7 @@ export function UpdateModal({
         ? t("新版本已准备就绪")
         : isUpToDate
           ? t("当前已是最新版本")
-          : t("发现 GeeFox Desktop 新版本");
+          : t("发现 DsCrawler Desktop 新版本");
 
   const notesBody = locale === "en-US"
     ? (latest?.notesEn || latest?.notesZh || "")
@@ -450,7 +450,7 @@ export function VersionJumpModal({
 }: VersionJumpModalProps) {
   const { t } = useI18n();
   const jumpMessage = t(
-    "GeeFox Desktop 已从 v{previousVersion} 升级到 v{currentVersion}，所有工作流、任务历史与代理配置均已保留。",
+    "DsCrawler Desktop 已从 v{previousVersion} 升级到 v{currentVersion}，所有工作流、任务历史与代理配置均已保留。",
     { previousVersion: "\u00001\u0000", currentVersion: "\u00002\u0000" },
   );
   const [beforePrev, rest = ""] = jumpMessage.split("v\u00001\u0000");

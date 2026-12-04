@@ -1,4 +1,4 @@
-"""Standalone GeeFox Desktop backend service.
+"""Standalone DsCrawler Desktop backend service.
 
 Wraps `geefox_actuator` without modifying any files in `geefox-actuator/`:
 - Registers `local-chrome`, `local-edge`, and `cloakbrowser` providers dynamically;
@@ -702,10 +702,10 @@ def create_desktop_router(
 
     @router.get("/health")
     async def desktop_health(request: Request) -> dict[str, str]:
-        health = {"status": "ok", "service": "geefox-desktop"}
-        challenge = request.headers.get("X-Geefox-Desktop-Challenge")
+        health = {"status": "ok", "service": "dscrawler-desktop"}
+        challenge = request.headers.get("X-Dscrawler-Desktop-Challenge")
         if challenge is not None:
-            token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN")
+            token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN")
             if not token or len(challenge) != 32:
                 raise HTTPException(status_code=403)
             health["proof"] = digest(token.encode(), f"geefox-desktop:{challenge}".encode(), "sha256").hex()
@@ -795,7 +795,7 @@ def create_desktop_router(
         try:
             normalized = GFlowWorkflow.model_validate(workflow).model_dump(mode="json")
             if normalized["version"] != "1.0":
-                raise HTTPException(status_code=422, detail="流程文件需要使用 GeeFox 1.0 格式。")
+                raise HTTPException(status_code=422, detail="流程文件需要使用 DsCrawler 1.0 格式。")
             for key in ("id", "name"):
                 if key not in workflow:
                     normalized.pop(key)
@@ -1325,8 +1325,8 @@ def create_desktop_router(
 
     @router.post("/shutdown")
     async def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
-        token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "")
-        supplied = request.headers.get("X-Geefox-Desktop-Shutdown", "")
+        token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "")
+        supplied = request.headers.get("X-Dscrawler-Desktop-Shutdown", "")
         if not token or not compare_digest(token.encode(), supplied.encode()):
             raise HTTPException(status_code=403, detail="无权关闭桌面服务。")
         shutdown = getattr(request.app.state, "request_shutdown", None)
@@ -1471,9 +1471,9 @@ def create_desktop_router(
 
         ext = req.format
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        ds_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", (req.datasetName or "geefox_data"))[:32].strip("_") or "geefox_data"
+        ds_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", (req.datasetName or "dscrawler_data"))[:32].strip("_") or "dscrawler_data"
         ascii_filename = f"{ds_part}_{stamp}.{ext}"
-        utf8_filename = f"{(req.datasetName or 'geefox_data')}_{stamp}.{ext}".replace("/", "_").replace("\\", "_")
+        utf8_filename = f"{(req.datasetName or 'dscrawler_data')}_{stamp}.{ext}".replace("/", "_").replace("\\", "_")
 
         if ext in ("json", "jsonl"):
             export_items = [
@@ -1967,7 +1967,7 @@ def create_desktop_app(
         report_boot_stage("database")
     store = DesktopStore(data_dir=resolved_data, report_boot_stage=report_boot_stage)
     if agent_url is None:
-        agent_url = f"http://127.0.0.1:{int(os.environ.get('GEEFOX_DESKTOP_AGENT_PORT') or 8786)}"
+        agent_url = f"http://127.0.0.1:{int(os.environ.get('DSCRAWLER_DESKTOP_AGENT_PORT') or 8786)}"
 
     if report_boot_stage is not None:
         report_boot_stage("actuator")
@@ -1996,7 +1996,7 @@ def create_desktop_app(
     node_manager = core_app.state.node_manager
 
     def _runtime_status_for_node_manager() -> dict[str, Any]:
-        env_override = os.getenv("GEEFOX_CLOAKBROWSER_INSTALLED")
+        env_override = os.getenv("DSCRAWLER_CLOAKBROWSER_INSTALLED")
         try:
             cloak_rt = store.get_runtime("rt_cloakbrowser")
         except KeyError:
@@ -2069,13 +2069,13 @@ def create_desktop_app(
         headers["accept-encoding"] = "identity"
         client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0), trust_env=False)
         try:
-            token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "")
+            token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "")
             if not token:
                 raise ValueError("Desktop Agent ownership is unavailable")
             challenge = uuid.uuid4().hex
             reply = await client.get(f"{agent_origin}/__desktop__/health",
-                                     headers={"X-Geefox-Agent-Challenge": challenge}, timeout=1.5, follow_redirects=False)
-            proof = digest(token.encode(), f"geefox-desktop-agent:{challenge}".encode(), "sha256").hex()
+                                     headers={"X-Dscrawler-Agent-Challenge": challenge}, timeout=1.5, follow_redirects=False)
+            proof = digest(token.encode(), f"dscrawler-desktop-agent:{challenge}".encode(), "sha256").hex()
             signed = reply.json().get("proof") if reply.is_success else None
             if not isinstance(signed, str) or not compare_digest(signed.encode(), proof.encode()):
                 raise ValueError("Unexpected Agent sidecar")
@@ -2162,14 +2162,14 @@ def create_desktop_app(
 
 
 def main() -> None:
-    contain_sidecar(os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN"), "actuator")
+    contain_sidecar(os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN"), "actuator")
     parser = argparse.ArgumentParser(prog="geefox-desktop-server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", default=str(DESKTOP_ROOT / "data"))
     parser.add_argument("--dist-dir", default=str(DESKTOP_ROOT / "dist-web"))
     args = parser.parse_args()
-    status_file = os.environ.get("GEEFOX_BACKEND_BOOT_STATUS")
+    status_file = os.environ.get("DSCRAWLER_BACKEND_BOOT_STATUS")
     with bind_sidecar_socket(args.host, args.port) as listener:
         port = listener.getsockname()[1]
 

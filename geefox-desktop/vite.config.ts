@@ -53,7 +53,7 @@ export default defineConfig({
       }
       return 'import { AgentApiKeyField, getAgentKeyPlaceholder } from "@desktop/AgentApiKeyField";\n' + source
         .replace(workflowOperation, "const result = await onWorkflowOperation(evt.operation);")
-        .replace(/setSettingsDraft\(null\);\r?\n    \} catch \(error\) \{/, 'setSettingsDraft(null);\n      window.dispatchEvent(new Event("geefox:settings-saved"));\n    } catch (error) {')
+        .replace(/setSettingsDraft\(null\);\r?\n    \} catch \(error\) \{/, 'setSettingsDraft(null);\n      window.dispatchEvent(new Event("dscrawler:settings-saved"));\n    } catch (error) {')
         .replace(serverKeyState, serverKeyState + '\n  const [serverKey, setServerKey] = useState<{ baseUrl: string; apiKeyMasked: string } | null>(null);')
         .replaceAll(serverKeyUpdate, serverKeyUpdate + '\n        setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);')
         .replace(agentKeyField, '<div className="desktop-agent-key-modal">\n'
@@ -92,19 +92,19 @@ export default defineConfig({
     },
     proxy: {
       "/api/actuator": {
-        target: `http://127.0.0.1:${process.env.GEEFOX_DESKTOP_PORT || 8785}`,
+        target: `http://127.0.0.1:${process.env.DSCRAWLER_DESKTOP_PORT || 8785}`,
         changeOrigin: true,
       },
       "/artifacts": {
-        target: `http://127.0.0.1:${process.env.GEEFOX_DESKTOP_PORT || 8785}`,
+        target: `http://127.0.0.1:${process.env.DSCRAWLER_DESKTOP_PORT || 8785}`,
         changeOrigin: true,
       },
       "/ws/actuator": {
-        target: `ws://127.0.0.1:${process.env.GEEFOX_DESKTOP_PORT || 8785}`,
+        target: `ws://127.0.0.1:${process.env.DSCRAWLER_DESKTOP_PORT || 8785}`,
         ws: true,
       },
       "/api/agent": {
-        target: `http://127.0.0.1:${process.env.GEEFOX_DESKTOP_PORT || 8785}`,
+        target: `http://127.0.0.1:${process.env.DSCRAWLER_DESKTOP_PORT || 8785}`,
         changeOrigin: true,
       },
     },

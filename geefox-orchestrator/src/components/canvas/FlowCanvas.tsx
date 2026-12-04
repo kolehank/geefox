@@ -209,7 +209,7 @@ function WorkflowCard({ node }: WorkflowNodeProps) {
   if (!data) return null;
   const isContainer = NODE_SPEC_MAP[data.type]?.isContainer;
   const Card = isContainer ? ContainerNodeCard : ActionNodeCard;
-  return <WorkflowNodeRenderer node={node} className={"geefox-flow-node" + (followed ? " flow-follow-target" : "")}
+  return <WorkflowNodeRenderer node={node} className={"dscrawler-flow-node" + (followed ? " flow-follow-target" : "")}
     portPrimaryColor="var(--accent)" portSecondaryColor="var(--diagram-line)" portBackgroundColor="var(--surface)"
     portErrorColor="var(--danger)">
     <div data-workflow-node={node.id} data-agent-creating={creation ? true : undefined}
@@ -459,14 +459,14 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
   };
 
   const allowNodeDrop = (event: DragEvent<HTMLElement>) => {
-    if (!editingLocked && event.dataTransfer.types.includes("application/geefox-node")) {
+    if (!editingLocked && event.dataTransfer.types.includes("application/dscrawler-node")) {
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
     }
   };
 
   const dropNode = (event: DragEvent<HTMLElement>) => {
-    const id = event.dataTransfer.getData("application/geefox-node") || event.dataTransfer.getData("text/plain");
+    const id = event.dataTransfer.getData("application/dscrawler-node") || event.dataTransfer.getData("text/plain");
     if (editingLocked || !id || !ready) return;
     const spec = NODE_SPEC_MAP[NODE_LIBRARY_MAP[id]?.type ?? id];
     if (!spec) return;
@@ -499,7 +499,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       const target = event.target;
       contextSelection.current = event.button === 2 ? readSelection() : [];
       pointerStart.current = event.button === 0 && !event.shiftKey
-        && target instanceof Element && !target.closest(".geefox-flow-node, .canvas-controls, .canvas-minimap")
+        && target instanceof Element && !target.closest(".dscrawler-flow-node, .canvas-controls, .canvas-minimap")
         ? { x: event.clientX, y: event.clientY } : null;
     }}
     onPointerMoveCapture={(event) => {
@@ -510,7 +510,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       const start = pointerStart.current;
       pointerStart.current = null;
       if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5
-        && event.target instanceof Element && !event.target.closest(".geefox-flow-node, .canvas-controls, .canvas-minimap")) {
+        && event.target instanceof Element && !event.target.closest(".dscrawler-flow-node, .canvas-controls, .canvas-minimap")) {
         useWorkflowStore.getState().setSelectedNodeId(null);
       }
     }}>

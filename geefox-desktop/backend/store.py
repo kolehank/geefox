@@ -1,4 +1,4 @@
-"""Local SQLite store (WAL mode) for GeeFox Desktop rules, task runs, and runtime profiles."""
+"""Local SQLite store (WAL mode) for DsCrawler Desktop rules, task runs, and runtime profiles."""
 
 from __future__ import annotations
 

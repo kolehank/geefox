@@ -1,1 +1,1 @@
-"""Data models for GeeFox Actuator."""
+"""Data models for DsCrawler Actuator."""

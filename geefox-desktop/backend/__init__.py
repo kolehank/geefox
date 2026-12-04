@@ -1,1 +1,1 @@
-"""GeeFox Desktop Backend Package."""
+"""DsCrawler Desktop Backend Package."""

@@ -10,6 +10,10 @@ import { DesktopPageHeading } from "./DesktopPageHeading";
 import { GeoIpAcceleratorCard } from "./GeoIpAcceleratorCard";
 import { formatDuration } from "./formatDuration";
 import { rememberDataMigration, type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
+
+// 自更新已停用（白标构建）：与 DesktopApp.tsx 的 UPDATER_ENABLED 保持一致。
+const UPDATER_ENABLED = false;
+
 import { resolveLocale, SUPPORTED_LOCALES, useI18n, type LanguagePreference } from "@/i18n";
 import {
   DEFAULT_UPDATE_PREFERENCES,
@@ -142,7 +146,7 @@ export default function DesktopSettingsView({
   const limit = draftLimit === undefined ? maxParallel : draftLimit;
   const stepScreenshots = draftStepScreenshots === undefined ? captureStepScreenshots : draftStepScreenshots;
   const effectiveScheduler: DesktopSchedulerSettings = { ...schedulerSettings, ...draftScheduler };
-  const directoryBridge = window.geefoxDesktop;
+  const directoryBridge = window.dsCrawlerDesktop;
   const checkingDirectory = directoryPhase === "checking";
   const gpuChanged = settings.gpuAcceleration !== general.gpuAcceleration;
   const launchChanged = settings.launchOnStartup !== general.launchOnStartup;
@@ -370,7 +374,7 @@ export default function DesktopSettingsView({
   };
 
   const migrateDirectory = async () => {
-    const migrate = window.geefoxDesktop?.migrateDataDirectory;
+    const migrate = window.dsCrawlerDesktop?.migrateDataDirectory;
     if (!selection || !migrate || migrating) return;
     setMigrating(true);
     try {
@@ -1084,6 +1088,19 @@ export default function DesktopSettingsView({
               { value: "system", label: "跟随系统代理", Icon: Globe },
               { value: "direct", label: "直连", Icon: Wifi },
             ];
+            if (!UPDATER_ENABLED) {
+              return (
+                <div className="desktop-settings-groups">
+                  <section aria-labelledby="desktop-settings-version">
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <h3 id="desktop-settings-version" className="m-0">{t("软件版本")}</h3>
+                      <span className="text-xs text-[var(--muted)]">v{rt.version}</span>
+                    </div>
+                    <p className="m-0 text-xs text-[var(--muted)]">{t("此构建已停用软件自动更新。")}</p>
+                  </section>
+                </div>
+              );
+            }
             return (
               <div className="desktop-settings-groups">
                 <section aria-labelledby="desktop-settings-version">
@@ -1112,7 +1129,7 @@ export default function DesktopSettingsView({
                   <div className="desktop-settings-group">
                     <div className="desktop-settings-row">
                       <div>
-                        <strong>GeeFox Desktop</strong>
+                        <strong>DsCrawler</strong>
                         <p>
                           {t("当前版本")} <code className="tabular-nums">v{rt.version}</code> · {t("架构")} <code>{rt.targetKey}</code>
                           {prefs.lastCheckAt ? ` · ${t("上次检查：{time}", { time: formatDateTime(prefs.lastCheckAt) })}` : ""}

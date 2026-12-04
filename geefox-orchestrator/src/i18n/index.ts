@@ -12,7 +12,8 @@ export type {
 } from "./types";
 export { SUPPORTED_LOCALES } from "./types";
 
-const GENERAL_PREFS_STORAGE_KEY = "geefox.appearance.desktop.general";
+const GENERAL_PREFS_STORAGE_KEY = "dscrawler.appearance.desktop.general";
+const LEGACY_GENERAL_PREFS_STORAGE_KEY = "geefox.appearance.desktop.general";
 
 type GeefoxDesktopLocaleBridge = {
   getSystemLocale?: () => string;
@@ -46,7 +47,7 @@ export function detectSystemLocaleTag(): string {
       // Ignore invalid location query strings.
     }
     try {
-      const bridge = (window as unknown as { geefoxDesktop?: GeefoxDesktopLocaleBridge }).geefoxDesktop;
+      const bridge = (window as unknown as { dsCrawlerDesktop?: GeefoxDesktopLocaleBridge }).dsCrawlerDesktop;
       const fromBridge = bridge?.getSystemLocale?.()?.trim();
       if (fromBridge) return fromBridge;
     } catch {
@@ -71,7 +72,7 @@ export function resolveLocale(pref: LanguagePreference, systemTag?: string | nul
 export function readStoredLanguagePreference(): LanguagePreference {
   if (typeof window === "undefined") return "system";
   try {
-    const raw = window.localStorage.getItem(GENERAL_PREFS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(GENERAL_PREFS_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_GENERAL_PREFS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as { language?: unknown } | null;
       if (parsed && (parsed.language === "zh-CN" || parsed.language === "en-US" || parsed.language === "system")) {

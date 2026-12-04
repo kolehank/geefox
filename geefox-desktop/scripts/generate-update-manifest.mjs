@@ -33,14 +33,14 @@ function sha256File(filePath) {
 }
 
 function classifyInstaller(fileName) {
-  if (/^GeeFox-Desktop-.+-Windows-x64\.exe$/i.test(fileName)) return "win32-x64";
-  if (/^GeeFox-Desktop-.+-Windows-arm64\.exe$/i.test(fileName)) return "win32-arm64";
-  if (/^GeeFox-Desktop-.+-macOS-AppleSilicon-arm64\.dmg$/i.test(fileName)) return "darwin-arm64";
-  if (/^GeeFox-Desktop-.+-macOS-Intel-x64\.dmg$/i.test(fileName)) return "darwin-x64";
-  if (/^GeeFox-Desktop-.+-Linux-x64\.AppImage$/i.test(fileName)) return "linux-x64-appimage";
-  if (/^GeeFox-Desktop-.+-Linux-x64\.deb$/i.test(fileName)) return "linux-x64-deb";
-  if (/^GeeFox-Desktop-.+-Linux-arm64\.AppImage$/i.test(fileName)) return "linux-arm64-appimage";
-  if (/^GeeFox-Desktop-.+-Linux-arm64\.deb$/i.test(fileName)) return "linux-arm64-deb";
+  if (/^DsCrawler-Desktop-.+-Windows-x64\.exe$/i.test(fileName)) return "win32-x64";
+  if (/^DsCrawler-Desktop-.+-Windows-arm64\.exe$/i.test(fileName)) return "win32-arm64";
+  if (/^DsCrawler-Desktop-.+-macOS-AppleSilicon-arm64\.dmg$/i.test(fileName)) return "darwin-arm64";
+  if (/^DsCrawler-Desktop-.+-macOS-Intel-x64\.dmg$/i.test(fileName)) return "darwin-x64";
+  if (/^DsCrawler-Desktop-.+-Linux-x64\.AppImage$/i.test(fileName)) return "linux-x64-appimage";
+  if (/^DsCrawler-Desktop-.+-Linux-x64\.deb$/i.test(fileName)) return "linux-x64-deb";
+  if (/^DsCrawler-Desktop-.+-Linux-arm64\.AppImage$/i.test(fileName)) return "linux-arm64-appimage";
+  if (/^DsCrawler-Desktop-.+-Linux-arm64\.deb$/i.test(fileName)) return "linux-arm64-deb";
   return null;
 }
 

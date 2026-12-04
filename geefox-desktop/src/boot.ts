@@ -38,7 +38,7 @@ export interface InitialBootstrapPayload {
   agentOnline?: boolean;
 }
 
-const isDesktopProtocol = window.location.protocol === "geefox:";
+const isDesktopProtocol = window.location.protocol === "dscrawler:";
 
 const BACKEND_STAGE_KEYS: Readonly<Record<string, { pct: number; key: string }>> = {
   waiting: { pct: 22, key: "正在连接桌面服务" },
@@ -127,12 +127,12 @@ function applyShutdownProgress(rawPct: number, label: string) {
   if (!shutdownPaintedNotified) {
     shutdownPaintedNotified = true;
     void nextFrame().then(() => {
-      window.geefoxDesktop?.notifyShutdownPainted?.();
+      window.dsCrawlerDesktop?.notifyShutdownPainted?.();
     });
   }
 }
 
-window.geefoxDesktop?.onShutdownProgress?.((payload) => {
+window.dsCrawlerDesktop?.onShutdownProgress?.((payload) => {
   if (payload && typeof payload.label === "string") {
     applyShutdownProgress(Number(payload.pct) || 18, payload.label);
   }
@@ -154,7 +154,7 @@ async function probeServiceHealth(service: "actuator" | "agent", timeoutMs: numb
       cache: "no-store",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return response.ok && (await response.json()).service === `geefox-${service}`;
+    return response.ok && (await response.json()).service === `dscrawler-${service}`;
   } catch {
     return false;
   }
@@ -253,7 +253,7 @@ async function runBootSequence() {
   // Wait for Frame #1 of #preboot-splash to paint, then wait until mainWindow.show() completes
   // before importing heavy workbench chunks or spawning sidecars.
   await nextFrame();
-  window.geefoxDesktop?.notifySplashPainted?.();
+  window.dsCrawlerDesktop?.notifySplashPainted?.();
 
   if (isDesktopProtocol) {
     await fetch("/__boot__/wait-shown", {

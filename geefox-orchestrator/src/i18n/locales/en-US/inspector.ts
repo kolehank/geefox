@@ -4,7 +4,7 @@ export const ORCHESTRATOR_INSPECTOR_EN_US: Record<string, string> = {
 
   // WorkflowDrafts
   "新建爬虫编排规则": "New Crawler Workflow",
-  "请选择 GeeFox 1.0 工作流 JSON。": "Please select a GeeFox 1.0 workflow JSON.",
+  "请选择 DsCrawler 1.0 工作流 JSON。": "Please select a DsCrawler 1.0 workflow JSON.",
   "工作流中存在无效或重复的节点。": "The workflow contains invalid or duplicate nodes.",
   "工作流的容器层级无效。": "The workflow has an invalid container hierarchy.",
   "工作流中存在无效的连线。": "The workflow contains invalid edges.",
@@ -319,7 +319,7 @@ export const ORCHESTRATOR_INSPECTOR_EN_US: Record<string, string> = {
   "单步试跑请求失败（HTTP {status}）": "Single-step run failed (HTTP {status})",
   "沿用已有运行状态": "Reused existing session state",
   "执行了 {count} 个前置节点": "Executed {count} preceding node(s)",
-  "无法连接 geefox-actuator": "Unable to connect to geefox-actuator",
+  "无法连接 dscrawler-actuator": "Unable to connect to dscrawler-actuator",
   "当前模式没有可用的列表定位器。": "No usable list locator is available in current mode.",
   "找不到要填回的节点。": "Could not find the target node to update.",
   "点选一条列表项，自动查找同类项": "Pick one list item to auto-detect similar items",

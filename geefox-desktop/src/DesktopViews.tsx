@@ -1035,7 +1035,7 @@ export function RuntimeEnvView({
     }
   };
 
-  const desktopBridge = window.geefoxDesktop;
+  const desktopBridge = window.dsCrawlerDesktop;
   const isManualConfig = Boolean(manualConfigIds[current.id]);
   const showCloakProgress = current.kind === "cloakbrowser" && cloakInstall !== null && (
     cloakInstall.state === "running"

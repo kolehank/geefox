@@ -1,4 +1,4 @@
-"""Pure-Python schedule engine and background dispatcher for GeeFox Desktop."""
+"""Pure-Python schedule engine and background dispatcher for DsCrawler Desktop."""
 
 from __future__ import annotations
 

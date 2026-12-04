@@ -127,13 +127,13 @@ def _trust_env_for_url(url: str) -> bool:
 
 
 def _resolve_release(platform_tag: str, archive_name: str) -> tuple[str, str, str | None]:
-    override_api = os.environ.get("GEEFOX_CLOAKBROWSER_RELEASES_API")
+    override_api = os.environ.get("DSCRAWLER_CLOAKBROWSER_RELEASES_API")
     api_url = override_api or DEFAULT_RELEASES_API
     try:
         with httpx.Client(
             follow_redirects=True,
             timeout=15.0,
-            headers={"User-Agent": "geefox-desktop"},
+            headers={"User-Agent": "dscrawler-desktop"},
             trust_env=_trust_env_for_url(api_url),
         ) as client:
             resp = client.get(api_url)
@@ -162,7 +162,7 @@ def _resolve_release(platform_tag: str, archive_name: str) -> tuple[str, str, st
                         sums_url,
                         follow_redirects=True,
                         timeout=15.0,
-                        headers={"User-Agent": "geefox-desktop"},
+                        headers={"User-Agent": "dscrawler-desktop"},
                         trust_env=_trust_env_for_url(sums_url),
                     )
                     sums_resp.raise_for_status()
@@ -240,7 +240,7 @@ class CloakBrowserInstaller:
             worker = threading.Thread(
                 target=self._run,
                 args=(cancel_event, on_complete),
-                name="geefox-cloakbrowser-install",
+                name="dscrawler-cloakbrowser-install",
                 daemon=True,
             )
             self._thread = worker
@@ -317,7 +317,7 @@ class CloakBrowserInstaller:
                 download_url,
                 follow_redirects=True,
                 timeout=INSTALL_TIMEOUT,
-                headers={"User-Agent": "geefox-desktop"},
+                headers={"User-Agent": "dscrawler-desktop"},
                 trust_env=_trust_env_for_url(download_url),
             ) as response:
                 response.raise_for_status()

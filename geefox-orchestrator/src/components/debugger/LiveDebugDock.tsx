@@ -401,7 +401,7 @@ export function LiveDebugDock({
           <span>{traceAutoFollow ? t("跟随最新") : t("恢复跟随最新")}</span>
         </StudioButton>
       )}
-      {runFromAgent && <span className="debug-agent-source">{t("GeeFox Agent 试跑")}</span>}
+      {runFromAgent && <span className="debug-agent-source">{t("DsCrawler Agent 试跑")}</span>}
     </div>
       {readOnly
         ? <p className="debug-snapshot-notice">{t("当前为任务执行时快照")}</p>

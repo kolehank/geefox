@@ -199,7 +199,7 @@ export function isAgentEditing(state: Pick<WorkflowState, "workflow" | "activeAg
 function getWorkspaceSessionId() {
   const id = crypto.randomUUID();
   try {
-    const key = "geefox.workspace-session";
+    const key = "dscrawler.workspace-session";
     const saved = sessionStorage.getItem(key);
     if (saved && /^[a-f0-9-]{36}$/.test(saved)) return saved;
     sessionStorage.setItem(key, id);

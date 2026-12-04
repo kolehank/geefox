@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://geefox.dev/protocol/gflow.v1.schema.json",
+  "$id": "https://dscrawler.local/protocol/gflow.v1.schema.json",
   "title": "GFlow Workflow IR v1",
-  "description": "Canonical Intermediate Representation for GeeFox Core visual crawler workflows.",
+  "description": "Canonical Intermediate Representation for DsCrawler Core visual crawler workflows.",
   "type": "object",
   "required": ["version", "id", "name", "nodes", "edges"],
   "properties": {

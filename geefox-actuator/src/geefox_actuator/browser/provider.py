@@ -1,4 +1,4 @@
-"""Pluggable BrowserProvider abstraction for GeeFox Actuator.
+"""Pluggable BrowserProvider abstraction for DsCrawler Actuator.
 
 Defaults to official Async Playwright with automatic system Edge/Chrome fallback
 when bundled Chromium is not yet downloaded, plus built-in CDP attach support

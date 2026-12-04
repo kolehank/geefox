@@ -1,4 +1,4 @@
-"""FastAPI SSE Server for GeeFox Agent (default port 8766)."""
+"""FastAPI SSE Server for DsCrawler Agent (default port 8766)."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class LLMConfigPatch(BaseModel):
 
 
 def create_agent_app() -> FastAPI:
-    app = FastAPI(title="GeeFox Agent API", version="0.1.0")
+    app = FastAPI(title="DsCrawler Agent API", version="0.1.0")
     workspace = WorkflowOperations()
     app.add_middleware(
         CORSMiddleware,
@@ -64,7 +64,7 @@ def create_agent_app() -> FastAPI:
         cfg = get_llm_settings()
         return {
             "status": "ok",
-            "service": "geefox-agent",
+            "service": "dscrawler-agent",
             "config": cfg.masked_dict(),
         }
 
@@ -112,7 +112,7 @@ app = create_agent_app()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="geefox-agent", description="GeeFox Core Recon & Rule Generation Agent")
+    parser = argparse.ArgumentParser(prog="dscrawler-agent", description="DsCrawler Core Recon & Rule Generation Agent")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args()
