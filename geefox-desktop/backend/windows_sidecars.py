@@ -63,7 +63,7 @@ def _kernel():
 def _job_name(token: str, role: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{32}", token) or role not in ROLES:
         raise ValueError("Invalid Desktop sidecar identity")
-    job_id = sha256(f"geefox-desktop-job:{token}".encode("ascii")).hexdigest()[:32]
+    job_id = sha256(f"dscrawler-desktop-job:{token}".encode("ascii")).hexdigest()[:32]
     return f"Local\\DsCrawlerDesktop-{job_id}-{role}"
 
 

@@ -70,7 +70,7 @@ function storageDraftFromStatus(status: StorageStatus | null | undefined): Stora
     engine: cfg?.engine ?? "sqlite",
     host: cfg?.host ?? "127.0.0.1",
     port: cfg?.port ?? (cfg?.engine === "postgresql" ? 5432 : 3306),
-    database: cfg?.database ?? "geefox",
+    database: cfg?.database ?? "dscrawler",
     username: cfg?.username ?? "",
     password: "",
     clearPassword: false,

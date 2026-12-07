@@ -89,7 +89,7 @@ def build_envelope(
     emitted_at: str,
 ) -> dict[str, Any]:
     return {
-        "event": "geefox.record.emitted",
+        "event": "dscrawler.record.emitted",
         "emittedAt": emitted_at,
         "runId": run_id,
         "ruleId": context.rule_id if context else "",
@@ -113,7 +113,7 @@ def _build_batch_envelope(
     emitted_at: str,
 ) -> dict[str, Any]:
     return {
-        "event": "geefox.dataset.emitted",
+        "event": "dscrawler.dataset.emitted",
         "emittedAt": emitted_at,
         "runId": run_id,
         "ruleId": context.rule_id if context else "",
@@ -274,7 +274,7 @@ def _deliver_rabbitmq_sync(
     routing_key = str(cfg.get("routingKey") or "").strip()
     queue = str(cfg.get("queue") or "").strip()
     if not exchange and not routing_key and not queue:
-        queue = dataset_name or "geefox_records"
+        queue = dataset_name or "dscrawler_records"
     target_routing = routing_key or queue
 
     persistent = bool(cfg.get("persistent", True))
@@ -377,7 +377,7 @@ def _deliver_redis_stream_sync(
                 else items
             )
             fields = {
-                "event": "geefox.dataset.emitted",
+                "event": "dscrawler.dataset.emitted",
                 "dataset": dataset_name,
                 "runId": run_id,
                 "emittedAt": emitted_at,
@@ -400,7 +400,7 @@ def _deliver_redis_stream_sync(
                     else item
                 )
                 fields = {
-                    "event": "geefox.record.emitted",
+                    "event": "dscrawler.record.emitted",
                     "dataset": dataset_name,
                     "runId": run_id,
                     "recordIndex": str(idx),
@@ -465,7 +465,7 @@ async def deliver_webhook(
         else:
             payload = (
                 {
-                    "event": "geefox.dataset.emitted",
+                    "event": "dscrawler.dataset.emitted",
                     "emittedAt": emitted_at,
                     "runId": run_id,
                     "ruleId": context.rule_id if context else "",

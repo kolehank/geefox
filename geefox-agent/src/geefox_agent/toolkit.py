@@ -1,7 +1,7 @@
 """Actuator-Powered Recon, Live Selector Testing, and Workflow Dry-Run Toolkit.
 
 Every page exploration and selector verification operation executes inside
-`geefox-actuator`'s real Playwright Chromium browser session (live JS rendering,
+`dscrawler-actuator`'s real Playwright Chromium browser session (live JS rendering,
 computed styles, NetworkTap XHR capture, and DOMDistiller) — never static curl!
 """
 
@@ -31,7 +31,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "actuator_recon_page",
             "description": (
-                "Launch/reuse geefox-actuator's real Playwright Chromium browser to render the target URL, "
+                "Launch/reuse dscrawler-actuator's real Playwright Chromium browser to render the target URL, "
                 "wait for JS hydration, capture XHR/Fetch JSON APIs, and distill the live rendered DOM structure "
                 "(repeating list/card selectors, candidate child fields with samples, pagination controls, detail landmarks, overlays)."
             ),
@@ -179,7 +179,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "actuator_dry_run_workflow",
             "description": (
-                "Execute the current canvas workflow on geefox-actuator's real Playwright engine (capped to maxIterationsCap "
+                "Execute the current canvas workflow on dscrawler-actuator's real Playwright engine (capped to maxIterationsCap "
                 "for fast verification) to verify every node runs cleanly and extracts non-empty structured data!"
             ),
             "parameters": {

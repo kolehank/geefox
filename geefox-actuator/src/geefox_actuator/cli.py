@@ -1,4 +1,4 @@
-"""CLI entrypoint for DsCrawler Actuator (`geefox-actuator`)."""
+"""CLI entrypoint for DsCrawler Actuator (`dscrawler-actuator`)."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ async def _async_run(args: argparse.Namespace) -> int:
     out_json = json.dumps(result.model_dump(), ensure_ascii=False, indent=2, default=str)
     if args.output:
         Path(args.output).write_text(out_json, encoding="utf-8")
-        print(f"[geefox-actuator] Status={result.status} Duration={result.durationMs}ms Saved={args.output}")
+        print(f"[dscrawler-actuator] Status={result.status} Duration={result.durationMs}ms Saved={args.output}")
     else:
         print(out_json)
     return 0 if result.status == "completed" else 1

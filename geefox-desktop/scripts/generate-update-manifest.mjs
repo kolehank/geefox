@@ -62,7 +62,7 @@ function main() {
   const dir = path.resolve(requiredArg(args, "dir"));
   const tag = requiredArg(args, "tag");
   const version = (args.version || tag.replace(/^v/i, "")).trim();
-  const repo = args.repo || "gee-fox/geefox";
+  const repo = args.repo || "kolehank/geefox";
   const publishedAt = args["published-at"] || new Date().toISOString();
   const notesFile = args["notes-file"];
 

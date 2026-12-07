@@ -248,7 +248,7 @@ class StorageConfigRequest(BaseModel):
     engine: Literal["sqlite", "mysql", "postgresql"]
     host: str = "127.0.0.1"
     port: int = 3306
-    database: str = "geefox"
+    database: str = "dscrawler"
     username: str = ""
     password: str | None = None
     clearPassword: bool = False
@@ -708,7 +708,7 @@ def create_desktop_router(
             token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN")
             if not token or len(challenge) != 32:
                 raise HTTPException(status_code=403)
-            health["proof"] = digest(token.encode(), f"geefox-desktop:{challenge}".encode(), "sha256").hex()
+            health["proof"] = digest(token.encode(), f"dscrawler-desktop:{challenge}".encode(), "sha256").hex()
         return health
 
     def _enrich_task_page(page_data: dict[str, Any]) -> dict[str, Any]:
@@ -2163,7 +2163,7 @@ def create_desktop_app(
 
 def main() -> None:
     contain_sidecar(os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN"), "actuator")
-    parser = argparse.ArgumentParser(prog="geefox-desktop-server")
+    parser = argparse.ArgumentParser(prog="dscrawler-desktop-server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", default=str(DESKTOP_ROOT / "data"))

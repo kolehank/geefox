@@ -28,7 +28,7 @@ DEFAULT_STORAGE_CONFIG: dict[str, Any] = {
     "engine": "sqlite",
     "host": "127.0.0.1",
     "port": 3306,
-    "database": "geefox",
+    "database": "dscrawler",
     "username": "",
     "password": "",
     "ssl": False,
@@ -60,7 +60,7 @@ def normalize_storage_config(
             "engine": "sqlite",
             "host": str(src.get("host") or "127.0.0.1").strip() or "127.0.0.1",
             "port": int(src.get("port") or 3306),
-            "database": str(src.get("database") or "geefox").strip() or "geefox",
+            "database": str(src.get("database") or "dscrawler").strip() or "dscrawler",
             "username": str(src.get("username") or "").strip(),
             "password": "",
             "ssl": bool(src.get("ssl", False)),
@@ -148,7 +148,7 @@ def describe_storage_engine(config: dict[str, Any]) -> str:
     label = "MySQL" if engine == "mysql" else "PostgreSQL"
     host = config.get("host") or "127.0.0.1"
     port = config.get("port") or DEFAULT_STORAGE_PORTS.get(engine, 3306)
-    db = config.get("database") or "geefox"
+    db = config.get("database") or "dscrawler"
     return f"{label} · {host}:{port}/{db}"
 
 
@@ -158,7 +158,7 @@ def mask_storage_config(config: dict[str, Any]) -> dict[str, Any]:
         "engine": config.get("engine") or "sqlite",
         "host": config.get("host") or "127.0.0.1",
         "port": int(config.get("port") or DEFAULT_STORAGE_PORTS.get(str(config.get("engine") or "mysql"), 3306)),
-        "database": config.get("database") or "geefox",
+        "database": config.get("database") or "dscrawler",
         "username": config.get("username") or "",
         "hasPassword": bool(pw),
         "passwordMasked": "••••••" if pw else "",

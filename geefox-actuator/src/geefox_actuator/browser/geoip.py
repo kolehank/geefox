@@ -517,7 +517,7 @@ class GeoIpDbManager:
             worker = threading.Thread(
                 target=self._run_download,
                 args=(cancel_event, url),
-                name="geefox-geoip-download",
+                name="dscrawler-geoip-download",
                 daemon=True,
             )
             self._thread = worker

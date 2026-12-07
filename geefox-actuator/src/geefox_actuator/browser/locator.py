@@ -154,9 +154,9 @@ async def test_and_highlight_locator(
                 """(node, idx) => {
                     const prevOutline = node.style.outline;
                     const prevBg = node.style.backgroundColor;
-                    node.setAttribute('data-geefox-hl', String(idx + 1));
-                    node.dataset.geefoxPrevOutline = prevOutline || '';
-                    node.dataset.geefoxPrevBg = prevBg || '';
+                    node.setAttribute('data-dscrawler-hl', String(idx + 1));
+                    node.dataset.dscrawlerPrevOutline = prevOutline || '';
+                    node.dataset.dscrawlerPrevBg = prevBg || '';
                     node.style.outline = '2px solid #2563eb';
                     node.style.backgroundColor = 'rgba(37, 99, 235, 0.10)';
                     const a = node.tagName === 'A' ? node : node.querySelector('a[href]');
@@ -186,12 +186,12 @@ async def test_and_highlight_locator(
         if limit > 0 and not page.is_closed():
             await page.evaluate(
                 """() => {
-                    document.querySelectorAll('[data-geefox-hl]').forEach(node => {
-                        node.style.outline = node.dataset.geefoxPrevOutline || '';
-                        node.style.backgroundColor = node.dataset.geefoxPrevBg || '';
-                        node.removeAttribute('data-geefox-hl');
-                        delete node.dataset.geefoxPrevOutline;
-                        delete node.dataset.geefoxPrevBg;
+                    document.querySelectorAll('[data-dscrawler-hl]').forEach(node => {
+                        node.style.outline = node.dataset.dscrawlerPrevOutline || '';
+                        node.style.backgroundColor = node.dataset.dscrawlerPrevBg || '';
+                        node.removeAttribute('data-dscrawler-hl');
+                        delete node.dataset.dscrawlerPrevOutline;
+                        delete node.dataset.dscrawlerPrevBg;
                     });
                 }"""
             )

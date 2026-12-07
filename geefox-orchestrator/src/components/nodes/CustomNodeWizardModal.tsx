@@ -268,7 +268,7 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
           requiresPage: false,
           implementation: "http_template",
           params: [
-            { key: "query", label: t("查询词"), kind: "string", required: true, default: "geefox", placeholder: t("输入关键词") },
+            { key: "query", label: t("查询词"), kind: "string", required: true, default: "dscrawler", placeholder: t("输入关键词") },
           ],
           outputs: [],
           configSchema: null,

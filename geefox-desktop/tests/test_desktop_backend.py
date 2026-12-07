@@ -2936,7 +2936,7 @@ def test_mysql_remote_connection_uses_verified_ssl_context(monkeypatch) -> None:
             "engine": "mysql",
             "host": "db.example.com",
             "port": 3306,
-            "database": "geefox",
+            "database": "dscrawler",
             "username": "gf",
             "password": "pw",
             "ssl": True,

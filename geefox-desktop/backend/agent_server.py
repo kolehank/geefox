@@ -101,7 +101,7 @@ def create_desktop_agent(actuator_url: str):
         target = core_config._SETTINGS_FILE
         temporary = None
         try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, prefix=".geefox-agent-",
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, prefix=".dscrawler-agent-",
                                     suffix=".tmp", delete=False) as file:
                 temporary = Path(file.name)
                 file.write(updated.model_dump_json(indent=2))

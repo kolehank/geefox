@@ -357,7 +357,7 @@ async def exec_python_handler_node(
         requires_page=entry.node_def.requiresPage,
     )
 
-    namespace: dict[str, Any] = {"__name__": f"geefox_custom_{entry.node_def.slug}"}
+    namespace: dict[str, Any] = {"__name__": f"dscrawler_custom_{entry.node_def.slug}"}
     compiled = compile(py_spec.code, f"<custom:{entry.node_def.id}>", "exec")
     exec(compiled, namespace)
     fn = namespace.get(py_spec.entryFunction)
@@ -392,7 +392,7 @@ async def probe_custom_config(
     for cand in py_nodes:
         if cand is None or cand.pythonHandler is None:
             continue
-        ns: dict[str, Any] = {"__name__": f"geefox_custom_probe_{cand.slug}"}
+        ns: dict[str, Any] = {"__name__": f"dscrawler_custom_probe_{cand.slug}"}
         compiled = compile(cand.pythonHandler.code, f"<custom_probe:{cand.id}>", "exec")
         exec(compiled, ns)
         test_fn = ns.get(cand.pythonHandler.testFunction)

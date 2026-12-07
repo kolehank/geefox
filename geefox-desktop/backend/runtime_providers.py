@@ -436,7 +436,7 @@ class DesktopBrowserPool:
 
     @staticmethod
     def _load_protected_storage(directory: Path) -> dict | None:
-        storage_file = directory / "geefox-storage.dat"
+        storage_file = directory / "dscrawler-storage.dat"
         try:
             loaded = json.loads(_protect_browser_storage(storage_file.read_bytes(), encrypt=False))
             if all(isinstance(loaded.get(key), list) for key in ("cookies", "origins")):
@@ -545,8 +545,8 @@ class DesktopBrowserPool:
             if self._profiles.get(os.path.normcase(str(directory))) is not profile or profile.storage is None:
                 return
             profile.storage = _merge_browser_storage(profile.storage, before, after)
-            target = directory / "geefox-storage.dat"
-            temporary = directory / f"geefox-storage-{uuid4().hex}.tmp"
+            target = directory / "dscrawler-storage.dat"
+            temporary = directory / f"dscrawler-storage-{uuid4().hex}.tmp"
             try:
                 contents = json.dumps(profile.storage, ensure_ascii=False).encode("utf-8")
                 protected = _protect_browser_storage(contents, encrypt=True)

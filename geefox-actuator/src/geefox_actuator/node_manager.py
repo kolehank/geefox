@@ -321,7 +321,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                 "key": "keyPrefix",
                 "label": "全局 Key 前缀",
                 "kind": "string",
-                "default": "geefox",
+                "default": "dscrawler",
             },
             {
                 "key": "defaultTtlSeconds",
@@ -574,7 +574,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                 "label": "授权根目录绝对路径",
                 "kind": "string",
                 "required": True,
-                "placeholder": "D:/geefox-workspace",
+                "placeholder": "D:/dscrawler-workspace",
             },
             {
                 "key": "allowWrite",
@@ -609,7 +609,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                 "label": "SQLite 文件名或路径",
                 "kind": "string",
                 "required": True,
-                "default": "geefox_data.db",
+                "default": "dscrawler_data.db",
                 "showWhen": {"driver": ["sqlite"]},
             },
             {"key": "host", "label": "主机地址", "kind": "string", "required": True, "default": "127.0.0.1", "showWhen": {"driver": ["postgresql", "mysql"]}},
@@ -1020,8 +1020,8 @@ class NodeManagerStore:
         env_path = os.getenv("DSCRAWLER_AGENT_CONFIG_PATH")
         if env_path:
             candidates.append(Path(env_path))
-        candidates.append(self.data_dir / ".geefox-agent-settings.json")
-        candidates.append(Path.cwd() / ".geefox-agent-settings.json")
+        candidates.append(self.data_dir / ".dscrawler-agent-settings.json")
+        candidates.append(Path.cwd() / ".dscrawler-agent-settings.json")
         file_cfg: dict[str, Any] = {}
         for candidate in candidates:
             if candidate.exists():
@@ -1728,7 +1728,7 @@ class NodeManagerStore:
             if not root_dir.is_dir():
                 raise ValueError(f"路径不是有效目录：{root_dir}")
             if values.get("allowWrite"):
-                probe = root_dir / f".geefox_write_test_{uuid.uuid4().hex[:6]}"
+                probe = root_dir / f".dscrawler_write_test_{uuid.uuid4().hex[:6]}"
                 probe.write_text("ok", encoding="utf-8")
                 probe.unlink(missing_ok=True)
                 return f"目录读写权限正常：{root_dir}"
@@ -1738,7 +1738,7 @@ class NodeManagerStore:
         if target_id == "io.database":
             driver = str(values.get("driver") or "sqlite")
             if driver == "sqlite":
-                raw_path = Path(str(values.get("sqlitePath") or "geefox_data.db").strip())
+                raw_path = Path(str(values.get("sqlitePath") or "dscrawler_data.db").strip())
                 db_path = raw_path if raw_path.is_absolute() else (self.root.parent / "db" / raw_path)
                 db_path.parent.mkdir(parents=True, exist_ok=True)
                 with sqlite3.connect(db_path, timeout=5.0) as conn:
@@ -1815,7 +1815,7 @@ class NodeManagerStore:
                 else (self.vault_base_dir / "cloak-profiles")
             ).resolve()
             vault_dir.mkdir(parents=True, exist_ok=True)
-            probe_file = vault_dir / f".geefox_vault_probe_{uuid.uuid4().hex[:6]}"
+            probe_file = vault_dir / f".dscrawler_vault_probe_{uuid.uuid4().hex[:6]}"
             probe_file.write_text("ok", encoding="utf-8")
             probe_file.unlink(missing_ok=True)
             return f"CloakBrowser 引擎就绪 · 并发上限 {cap} · 档案库可写：{vault_dir}"

@@ -426,7 +426,7 @@ async def exec_extract_media(
             await loc.click(timeout=timeout)
         download = await dl_info.value
         suggested = download.suggested_filename or f"{hint}.bin"
-        tmp_file = Path(tempfile.gettempdir()) / f"geefox_{uuid.uuid4().hex}_{suggested}"
+        tmp_file = Path(tempfile.gettempdir()) / f"dscrawler_{uuid.uuid4().hex}_{suggested}"
         try:
             await download.save_as(str(tmp_file))
             return session.artifacts.save_bytes(tmp_file.read_bytes(), suggested)

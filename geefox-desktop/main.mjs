@@ -40,7 +40,7 @@ const windowIconPath = app.isPackaged
   ? path.join(resourcesRoot, iconFileName)
   : path.join(__dirname, "build", iconFileName);
 
-app.setAppUserModelId("com.geefox.desktop");
+app.setAppUserModelId("com.dscrawler.desktop");
 
 // The workbench only reaches the bundled sidecars. Skip OS proxy discovery for it.
 app.commandLine.appendSwitch("no-proxy-server");
@@ -53,7 +53,7 @@ if (process.platform === "win32") {
 
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: "geefox",
+    scheme: "dscrawler",
     privileges: {
       standard: true,
       secure: true,
@@ -546,7 +546,7 @@ async function isDesktopBackendAlive() {
   const check = (async () => {
     try {
       const challenge = randomUUID().replaceAll("-", "");
-      const proof = createHmac("sha256", desktopShutdownToken).update(`geefox-desktop:${challenge}`).digest("hex");
+      const proof = createHmac("sha256", desktopShutdownToken).update(`dscrawler-desktop:${challenge}`).digest("hex");
       const resp = await fetch(`${localOrigin(status.port)}/desktop/health`, {
         headers: { "X-Dscrawler-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
       });
@@ -1146,7 +1146,7 @@ function registerGeefoxProtocol() {
     void Promise.all([warmDir(""), warmDir("assets")]);
   };
 
-  protocol.handle("geefox", async (request) => {
+  protocol.handle("dscrawler", async (request) => {
     const u = new URL(request.url);
     if (u.hostname !== "app") return new Response("Not found", { status: 404 });
     const reqPath = u.pathname || "/";

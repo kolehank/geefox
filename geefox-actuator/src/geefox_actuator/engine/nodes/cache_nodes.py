@@ -443,7 +443,7 @@ class _MemcachedCacheBackend:
 
 
 def _build_cache_key(prefix: str, namespace: str, raw_key: Any, *, hash_key: bool) -> str:
-    clean_prefix = (prefix or "geefox").strip().strip(":")
+    clean_prefix = (prefix or "dscrawler").strip().strip(":")
     clean_ns = (namespace or "default").strip().strip(":")
     key_str = str(raw_key or "").strip()
     if not key_str:
@@ -504,7 +504,7 @@ async def exec_io_cache(
     resolved_profile_name = str(prof.get("name") or "")
 
     driver = str(pvals.get("driver") or "sqlite_local")
-    prefix = str(pvals.get("keyPrefix") or "geefox")
+    prefix = str(pvals.get("keyPrefix") or "dscrawler")
     default_ttl = int(pvals.get("defaultTtlSeconds") if pvals.get("defaultTtlSeconds") is not None else 604800)
 
     op = str(resolve_value(cfg.get("operation", "filterNew"), scope) or "filterNew")
@@ -651,7 +651,7 @@ async def exec_io_cache(
         raw_key = resolve_value(cfg.get("key", ""), scope)
         delete_by_prefix = bool(resolve_value(cfg.get("deleteByPrefix", False), scope))
         if op == "delete" and delete_by_prefix:
-            clean_prefix = (prefix or "geefox").strip().strip(":")
+            clean_prefix = (prefix or "dscrawler").strip().strip(":")
             suffix = str(raw_key or "").strip()
             target_prefix = f"{clean_prefix}:{namespace}:{suffix}" if suffix else f"{clean_prefix}:{namespace}:"
             out["key"] = target_prefix
@@ -756,7 +756,7 @@ def derive_cache_refs_from_workflow(
         except Exception:
             continue
         pvals = prof.get("values") or {}
-        prefix = str(pvals.get("keyPrefix") or "geefox")
+        prefix = str(pvals.get("keyPrefix") or "dscrawler")
         hash_key = bool(cfg.get("hashKey", True))
         try:
             phys_key = _build_cache_key(prefix, namespace, raw_key, hash_key=hash_key)

@@ -50,7 +50,7 @@ class LLMSettings(BaseModel):
         }
 
 
-_SETTINGS_FILE = Path(os.getenv("DSCRAWLER_AGENT_CONFIG_PATH", ".geefox-agent-settings.json"))
+_SETTINGS_FILE = Path(os.getenv("DSCRAWLER_AGENT_CONFIG_PATH", ".dscrawler-agent-settings.json"))
 _CURRENT_SETTINGS: LLMSettings | None = None
 
 

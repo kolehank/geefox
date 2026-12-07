@@ -666,7 +666,7 @@ class BrowserSession:
         return self.page_version_for(self.current_page)
 
     def page_version_for(self, page: Page) -> str:
-        return f"{self.generation}:{getattr(page, '_geefox_document_version', '')}"
+        return f"{self.generation}:{getattr(page, '_dscrawler_document_version', '')}"
 
     async def preview_navigation(self) -> dict[str, Any]:
         page = self.current_page
@@ -721,14 +721,14 @@ class BrowserSession:
         return buf
 
     def _attach_page_listeners(self, page: Page) -> None:
-        if getattr(page, "_geefox_listeners_attached", False):
+        if getattr(page, "_dscrawler_listeners_attached", False):
             return
-        setattr(page, "_geefox_listeners_attached", True)
-        setattr(page, "_geefox_document_version", uuid.uuid4().hex)
+        setattr(page, "_dscrawler_listeners_attached", True)
+        setattr(page, "_dscrawler_document_version", uuid.uuid4().hex)
         def _on_navigation(frame: Any) -> None:
             if frame == page.main_frame:
                 self.browser_revision += 1
-                setattr(page, "_geefox_document_version", uuid.uuid4().hex)
+                setattr(page, "_dscrawler_document_version", uuid.uuid4().hex)
 
         page.on("framenavigated", _on_navigation)
 

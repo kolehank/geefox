@@ -256,7 +256,7 @@ async def exec_io_database(
 
     def _open_conn():
         if driver == "sqlite":
-            raw_path = Path(str(pvals.get("sqlitePath") or "geefox_data.db").strip())
+            raw_path = Path(str(pvals.get("sqlitePath") or "dscrawler_data.db").strip())
             db_path = raw_path if raw_path.is_absolute() else (node_manager.root.parent / "db" / raw_path)
             db_path.parent.mkdir(parents=True, exist_ok=True)
             return sqlite3.connect(db_path, timeout=15.0)
