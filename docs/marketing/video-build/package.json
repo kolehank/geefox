@@ -1,0 +1,8 @@
+{
+  "name": "dscrawler-promo-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "render": "remotion render src/index.ts DsCrawlerPromo out/dscrawler-60s.mp4 --concurrency=4"
+  }
+}
