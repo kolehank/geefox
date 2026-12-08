@@ -1592,7 +1592,7 @@ function setupWindowIpc() {
       return { error: error.message };
     }
   });
-  ipcMain.handle("geefox:open-extension-folder", async (event) => {
+  ipcMain.handle("dscrawler:open-extension-folder", async (event) => {
     if (!isDesktopMainFrame(event)) return { error: mt("cannotRevealFile") };
     const extDir = path.join(resourcesRoot, app.isPackaged ? "extension" : "geefox-extension");
     if (!fs.existsSync(extDir)) {

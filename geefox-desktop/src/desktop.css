@@ -1,7 +1,7 @@
 @import "../../geefox-orchestrator/src/index.css";
 @source "../../geefox-orchestrator/src";
 
-/* GeeFox Desktop shell and views */
+/* DsCrawler Desktop shell and views */
 
 :root {
   --desktop-body-size: 13px;

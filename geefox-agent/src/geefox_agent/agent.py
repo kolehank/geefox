@@ -345,17 +345,17 @@ def build_agent_system_prompt(
         ext_conn = bool(active_runtime.get("extensionConnected")) if isinstance(active_runtime, dict) else False
         ext_browser = str(active_runtime.get("targetBrowser") or "auto") if isinstance(active_runtime, dict) else "auto"
         extension_rules = f"""
-## 当前运行环境：GeeFox 扩展（用户真实浏览器模式）
-当前桌面端默认运行环境为 **GeeFox 插件连接**（通过「GeeFox」扩展直接操控用户日常使用的 Chrome/Edge；扩展当前{'已在线就绪' if ext_conn else '将在首次勘探时自动拉起配对'}，目标浏览器=`{ext_browser}`）。请严格遵守以下适配规则：
+## 当前运行环境：DsCrawler 扩展（用户真实浏览器模式）
+当前桌面端默认运行环境为 **DsCrawler 插件连接**（通过「DsCrawler」扩展直接操控用户日常使用的 Chrome/Edge；扩展当前{'已在线就绪' if ext_conn else '将在首次勘探时自动拉起配对'}，目标浏览器=`{ext_browser}`）。请严格遵守以下适配规则：
 - **真机态复用**：页面天然携带用户真实的 Cookie、本地存储与已登录状态，无需重新模拟登录；首次调用 `actuator_recon_page` 时若需要自动唤起或配对用户浏览器，耗时略长属于正常现象。
 - **严禁更改代理或指纹引擎**：扩展连接沿用用户浏览器现有网络环境与本机真实指纹：
   1. **禁止调用** `actuator_set_session_proxy`；
   2. 生成 `flow.start` 时**不得**设置 `proxyMode: "profile"`（保持默认 `"inherit"` 或不填），也**禁止添加** `net.proxy` 或 `cloak.*` 节点。
-- **排障指引**：如遇扩展未连接或目标页已打开 F12 开发者工具（`Another debugger`）导致附加失败，请清晰告知用户在 Chrome/Edge 安装并启用「GeeFox」扩展（或在「运行环境配置 → GeeFox 插件连接」点击一键连接），关闭对应标签页 F12 后重试。
+- **排障指引**：如遇扩展未连接或目标页已打开 F12 开发者工具（`Another debugger`）导致附加失败，请清晰告知用户在 Chrome/Edge 安装并启用「DsCrawler」扩展（或在「运行环境配置 → DsCrawler 插件连接」点击一键连接），关闭对应标签页 F12 后重试。
 """
         proxy_rules = """
 ## 代理网络策略（插件连接模式已锁定）
-- 当前为「GeeFox 插件连接」真实浏览器模式，流量直接通过用户浏览器的现有网络发出；动态代理切换已禁用，`actuator_recon_page` 也不会执行代理自动回退。
+- 当前为「DsCrawler 插件连接」真实浏览器模式，流量直接通过用户浏览器的现有网络发出；动态代理切换已禁用，`actuator_recon_page` 也不会执行代理自动回退。
 """
     else:
         extension_rules = ""

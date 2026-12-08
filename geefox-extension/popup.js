@@ -61,7 +61,7 @@ function render(state) {
   } else if (state.paired && state.port) {
     channelEl.textContent = msg("channelWaitingDesktop", [String(state.port)], `等待桌面端 (${state.port})`);
   } else {
-    channelEl.textContent = msg("channelWaitingPair", undefined, "等待 GeeFox 一键配对");
+    channelEl.textContent = msg("channelWaitingPair", undefined, "等待 DsCrawler 一键配对");
   }
 
   const countStr = String(state.managedTabCount || 0);
@@ -83,7 +83,7 @@ function render(state) {
 
   if (state.managedTabCount > 0) {
     btnAction.className = "gf-btn gf-btn-danger";
-    btnAction.textContent = msg("btnStopControl", undefined, "停止 GeeFox 控制");
+    btnAction.textContent = msg("btnStopControl", undefined, "停止 DsCrawler 控制");
     btnAction.disabled = false;
   } else {
     btnAction.className = "gf-btn gf-btn-primary";

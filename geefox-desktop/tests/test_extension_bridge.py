@@ -1,4 +1,4 @@
-"""Tests for GeeFox MV3 browser extension bridge, VirtualCDPServer, store/server wiring, and Agent adaptation."""
+"""Tests for DsCrawler MV3 browser extension bridge, VirtualCDPServer, store/server wiring, and Agent adaptation."""
 
 from __future__ import annotations
 
@@ -168,7 +168,7 @@ def test_store_seeds_migrates_and_persists_extension_runtime(tmp_path: Path) -> 
     runtimes = store.list_runtimes()
     ext_rt = next(rt for rt in runtimes if rt["id"] == "rt_extension_bridge")
 
-    assert ext_rt["name"] == "GeeFox 插件连接"
+    assert ext_rt["name"] == "DsCrawler 插件连接"
     assert ext_rt["kind"] == "extension-bridge"
     assert ext_rt["logoKey"] == "geefox"
     assert ext_rt["connectionMode"] == "connect"
@@ -359,7 +359,7 @@ def test_virtual_cdp_playwright_handshake_and_session_guards(tmp_path: Path) -> 
             await cdp_server.close(close_owned_tabs=True)
             await pw.stop()
 
-        # Closing VirtualCDPServer closes tabs owned by GeeFox (initial + popup)
+        # Closing VirtualCDPServer closes tabs owned by DsCrawler (initial + popup)
         assert set(fake_client.closed_tabs) >= {100, 555}
 
     asyncio.run(_run())
@@ -380,13 +380,13 @@ def test_agent_adaptation_for_extension_bridge(tmp_path: Path) -> None:
         available_proxies=[{"id": "px_1", "name": "US Proxy", "protocol": "http", "host": "1.2.3.4", "port": 8080}],
         active_runtime={
             "id": "rt_extension_bridge",
-            "name": "GeeFox 插件连接",
+            "name": "DsCrawler 插件连接",
             "kind": "extension-bridge",
             "extensionConnected": True,
             "targetBrowser": "chrome",
         },
     )
-    assert "GeeFox 扩展" in prompt_ext
+    assert "DsCrawler 扩展" in prompt_ext
     assert "actuator_set_session_proxy" in prompt_ext and "禁止调用" in prompt_ext
     assert "autoProxySwitched" not in prompt_ext
     assert "CloakBrowser 深度指纹" not in prompt_ext
@@ -617,8 +617,8 @@ def test_extension_i18n_locales_and_wake_html(tmp_path: Path) -> None:
     assert not manifest_raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in manifest_raw
     manifest = json.loads(manifest_raw.decode("utf-8"))
     assert manifest["default_locale"] == "en"
-    assert manifest["name"] == "GeeFox"
-    assert manifest["action"]["default_title"] == "GeeFox"
+    assert manifest["name"] == "DsCrawler"
+    assert manifest["action"]["default_title"] == "DsCrawler"
     assert manifest["description"] == "__MSG_extDescription__"
 
     locales: dict[str, dict[str, dict[str, object]]] = {}
@@ -642,14 +642,14 @@ def test_extension_i18n_locales_and_wake_html(tmp_path: Path) -> None:
         en_explicit = client.get("/desktop/extension/wake?token=t1&lang=en-US")
         assert en_explicit.status_code == 200
         assert '<html lang="en">' in en_explicit.text
-        assert "GeeFox · One-Click Pair" in en_explicit.text
+        assert "DsCrawler · One-Click Pair" in en_explicit.text
 
         en_header = client.get("/desktop/extension/wake?token=t1", headers={"Accept-Language": "en-US,en;q=0.9"})
         assert en_header.status_code == 200
         assert '<html lang="en">' in en_header.text
-        assert "GeeFox · One-Click Pair" in en_header.text
+        assert "DsCrawler · One-Click Pair" in en_header.text
 
         zh_explicit = client.get("/desktop/extension/wake?token=t1&lang=zh-CN")
         assert zh_explicit.status_code == 200
         assert '<html lang="zh-CN">' in zh_explicit.text
-        assert "GeeFox · 一键配对" in zh_explicit.text
+        assert "DsCrawler · 一键配对" in zh_explicit.text

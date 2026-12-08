@@ -266,7 +266,7 @@ _CLEAN_ENV_PREFIXES = ("ELECTRON_", "GEEFOX_", "UV_")
 
 
 def _clean_user_browser_env() -> dict[str, str]:
-    """Return a clean environment stripped of Electron, Crashpad, and GeeFox vars."""
+    """Return a clean environment stripped of Electron, Crashpad, and DsCrawler vars."""
     return {
         key: value
         for key, value in os.environ.items()

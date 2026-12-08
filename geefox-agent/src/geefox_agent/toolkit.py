@@ -949,7 +949,7 @@ class ActuatorToolkit:
                 {
                     "ok": False,
                     "errorCode": "PROXY_UNSUPPORTED_IN_EXTENSION_MODE",
-                    "error": "当前为「GeeFox 插件连接」真实浏览器模式，沿用用户浏览器现有网络环境，不支持动态切换代理。",
+                    "error": "当前为「DsCrawler 插件连接」真实浏览器模式，沿用用户浏览器现有网络环境，不支持动态切换代理。",
                 },
                 [],
                 None,

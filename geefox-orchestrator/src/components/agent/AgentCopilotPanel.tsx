@@ -993,9 +993,9 @@ const AgentFeedList = React.memo(function AgentFeedList({
   return (
     <>
       <div ref={scrollRef} className="copilot-feed" onScroll={handleScroll}>
-        {!feed.length && <section className="copilot-welcome" aria-label={t("GeeFox Agent 简介")}>
+        {!feed.length && <section className="copilot-welcome" aria-label={t("DsCrawler Agent 简介")}>
           <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
-          <h3>GeeFox Agent</h3>
+          <h3>DsCrawler Agent</h3>
           <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
         </section>}
         {feed.map((msg, msgIndex) => {

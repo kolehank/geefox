@@ -202,7 +202,7 @@ async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", tit
   } catch (err) {
     const msg = err?.message || String(err);
     if (msg.includes("Another debugger")) {
-      throw new Error("目标标签页已打开开发者工具，无法附加 GeeFox 控制。请先关闭该标签页的 F12 调试器。");
+      throw new Error("目标标签页已打开开发者工具，无法附加 DsCrawler 控制。请先关闭该标签页的 F12 调试器。");
     }
     throw new Error(`无法附加调试器至标签页 #${tabId}: ${msg}`);
   }
@@ -362,7 +362,7 @@ async function handleBridgeRpc(method, params) {
           msg(
             "errTabNotManaged",
             [String(tabId), String(params?.method || "")],
-            `标签页 #${tabId} 不在 GeeFox 受控白名单内，拒绝执行命令 ${params?.method}。`,
+            `标签页 #${tabId} 不在 DsCrawler 受控白名单内，拒绝执行命令 ${params?.method}。`,
           ),
         );
       }

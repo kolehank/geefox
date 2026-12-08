@@ -69,7 +69,7 @@ def test_desktop_providers_and_api(tmp_path: Path) -> None:
         assert data["status"] == "ok"
         assert data["tasks"] == []
         assert all(rule["lastRunStatus"] == "idle" for rule in data["rules"])
-        assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境", "GeeFox 插件连接"]
+        assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境", "DsCrawler 插件连接"]
         assert [r["tag"] for r in data["runtimes"]] == ["默认推荐", "默认推荐", "指纹浏览器", "真实浏览器"]
         assert [r["features"] for r in data["runtimes"]] == [
             ["本地启动", "CDP连接"], ["本地启动", "CDP连接"], ["本地启动", "CDP连接", "随机指纹"], ["一键配对", "真实登录态", "零端口冲突"],

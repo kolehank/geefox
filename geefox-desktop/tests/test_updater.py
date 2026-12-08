@@ -196,7 +196,7 @@ def test_updater_resume_download_sha256_and_tamper_rejection(tmp_path: Path, mon
 def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
     dist_dir = tmp_path / "dist-web"
     dist_dir.mkdir(parents=True, exist_ok=True)
-    (dist_dir / "index.html").write_text("<html><body>GeeFox</body></html>", encoding="utf-8")
+    (dist_dir / "index.html").write_text("<html><body>DsCrawler</body></html>", encoding="utf-8")
 
     payload = b"DSCRAWLER_API_TEST" * 100
     valid_sha = hashlib.sha256(payload).hexdigest()

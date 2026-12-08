@@ -511,7 +511,7 @@ class BrowserSession:
             and spec is not None
             and not getattr(self.provider, "supports_proxy_override", True)
         ):
-            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，沿用浏览器自身网络环境，不支持动态切换代理。")
+            raise RuntimeError("当前使用「DsCrawler 插件连接」操控本机真实浏览器，沿用浏览器自身网络环境，不支持动态切换代理。")
         if scope_norm in ("all", "http_only"):
             self.active_http_proxy = spec
         context_restarted = False
@@ -650,7 +650,7 @@ class BrowserSession:
     ) -> dict[str, Any]:
         """Restart or start CloakBrowser with updated identity/fingerprint/GeoIP flags."""
         if not getattr(self.provider, "supports_cloak_fingerprint", True):
-            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，不支持 CloakBrowser 指纹伪装，请切换至 CloakBrowser 运行环境。")
+            raise RuntimeError("当前使用「DsCrawler 插件连接」操控本机真实浏览器，不支持 CloakBrowser 指纹伪装，请切换至 CloakBrowser 运行环境。")
         if fingerprint_override is not None:
             self.pending_fingerprint_config = _merge_pending_fingerprint(
                 self.pending_fingerprint_config, fingerprint_override

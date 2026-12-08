@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "Connect GeeFox Desktop to your everyday Chrome or Edge browser and reuse active logins safely."
+    "message": "Connect DsCrawler Desktop to your everyday Chrome or Edge browser and reuse active logins safely."
   },
   "popupSubtitleDefault": {
     "message": "Connect Local Browser"
@@ -33,7 +33,7 @@
     "message": "Authorized Tab"
   },
   "channelWaitingWake": {
-    "message": "Waiting for GeeFox"
+    "message": "Waiting for DsCrawler"
   },
   "channelWaitingPair": {
     "message": "Waiting for one-click pair"
@@ -57,7 +57,7 @@
     }
   },
   "popupNote": {
-    "message": "Only controls tabs created by GeeFox or explicitly authorized by you. Your personal tabs and incognito windows remain untouched. Click \"Connect Browser\" in GeeFox Desktop to pair automatically."
+    "message": "Only controls tabs created by DsCrawler or explicitly authorized by you. Your personal tabs and incognito windows remain untouched. Click \"Connect Browser\" in DsCrawler Desktop to pair automatically."
   },
   "btnAuthorizeTab": {
     "message": "Authorize Current Tab"
@@ -72,13 +72,13 @@
     "message": "Refresh Connection"
   },
   "btnStopControl": {
-    "message": "Stop GeeFox Control"
+    "message": "Stop DsCrawler Control"
   },
   "wakeDetected": {
-    "message": "GeeFox extension detected, completing one-click pairing…"
+    "message": "DsCrawler extension detected, completing one-click pairing…"
   },
   "wakeErrorWithDetail": {
-    "message": "Failed to connect to GeeFox: $ERROR$",
+    "message": "Failed to connect to DsCrawler: $ERROR$",
     "placeholders": {
       "error": {
         "content": "$1",
@@ -87,10 +87,10 @@
     }
   },
   "wakeErrorGeneric": {
-    "message": "Pairing failed. Please make sure GeeFox Desktop is running."
+    "message": "Pairing failed. Please make sure DsCrawler Desktop is running."
   },
   "wakeConnectedKeepOpen": {
-    "message": "Paired! GeeFox extension is connected and waiting for tasks (please keep this browser window open)."
+    "message": "Paired! DsCrawler extension is connected and waiting for tasks (please keep this browser window open)."
   },
   "wakeConnectedAutoClose": {
     "message": "Paired! Closing this page automatically…"
@@ -102,7 +102,7 @@
     "message": "Browser failed to create a managed tab."
   },
   "errTabNotManaged": {
-    "message": "Tab #$TAB_ID$ is not in the GeeFox managed allowlist; rejected command $METHOD$.",
+    "message": "Tab #$TAB_ID$ is not in the DsCrawler managed allowlist; rejected command $METHOD$.",
     "placeholders": {
       "tab_id": {
         "content": "$1",

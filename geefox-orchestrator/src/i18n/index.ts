@@ -279,9 +279,9 @@ export function translateRuntimeMessage(raw: string | null | undefined): string 
     return `Failed to open extension folder: ${extOpenDirFailed[1]}`;
   }
 
-  const extTabNotManaged = /^标签页 #(\d+) 不在 GeeFox 受控白名单内，拒绝执行命令 (.+)。$/.exec(trimmed);
+  const extTabNotManaged = /^标签页 #(\d+) 不在 DsCrawler 受控白名单内，拒绝执行命令 (.+)。$/.exec(trimmed);
   if (extTabNotManaged) {
-    return `Tab #${extTabNotManaged[1]} is not in the GeeFox managed allowlist; rejected command ${extTabNotManaged[2]}.`;
+    return `Tab #${extTabNotManaged[1]} is not in the DsCrawler managed allowlist; rejected command ${extTabNotManaged[2]}.`;
   }
 
   const extUnknownCmd = /^未知的扩展桥接指令[:：]\s*(.+)$/.exec(trimmed);

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "default_locale": "en",
-  "name": "GeeFox",
-  "short_name": "GeeFox",
+  "name": "DsCrawler",
+  "short_name": "DsCrawler",
   "version": "1.0.0",
   "description": "__MSG_extDescription__",
   "icons": {
@@ -41,7 +41,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "GeeFox",
+    "default_title": "DsCrawler",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon.png",
