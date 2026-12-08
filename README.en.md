@@ -66,35 +66,19 @@ DsCrawler Desktop is an out-of-the-box cross-platform desktop application that u
 
 Author workflows visually alongside DsCrawler Agent (from prompt to node assembly, dry run, quality review, and schedule proposal), or switch to Dark Mode to replay any historical task trace with structured I/O JSON inspection.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Light Mode · Studio Canvas &amp; AI Agent Copilot</strong><br /><br />
+<p align="center">
+      <strong>Light Mode · Studio Canvas &amp; DsCrawler Agent Copilot</strong><br /><br />
       <img src="./docs/images/01-studio-agent-light.png" alt="DsCrawler Light Studio and AI Copilot" width="100%" />
-    </td>
-    <td width="50%" align="center">
-      <strong>Dark Mode · Task Replay &amp; Live Debug Dock</strong><br /><br />
-      <img src="./docs/images/02-studio-dark-debug.png" alt="DsCrawler Dark Mode Task Replay and Debugger" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ### Workflows Overview &amp; Live Task Center
 
 Browse mini pipeline previews, schedule badges, and dataset counts across all saved workflows, and track every running, queued, paused, or completed execution in real time inside the Task Center.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Workflows · Visual Cards &amp; Quick Actions</strong><br /><br />
+<p align="center">
+      <strong>Workflows · Visual Cards &amp; Schedule Badges</strong><br /><br />
       <img src="./docs/images/03-workflows-overview.png" alt="DsCrawler Workflows Overview" width="100%" />
-    </td>
-    <td width="50%" align="center">
-      <strong>Task Center · Live Progress &amp; Proxy Attribution</strong><br /><br />
-      <img src="./docs/images/04-task-center.png" alt="DsCrawler Task Center" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ### Scheduled Automation &amp; Data Center
 
@@ -103,12 +87,12 @@ Configure Cron, interval, or one-time schedules with per-schedule runtime/proxy 
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>Schedules · Cron, Interval &amp; Next-Run Tracking</strong><br /><br />
-      <img src="./docs/images/05-schedules.png" alt="DsCrawler Schedules View" width="100%" />
+      <strong>Data Center · Record Drawer, Fields &amp; Delivery Receipts</strong><br /><br />
+      <img src="./docs/images/06-data-center-json.png" alt="DsCrawler Data Center and JSON Viewer" width="100%" />
     </td>
     <td width="50%" align="center">
-      <strong>Data Center · Record Drawer, Cache Refs &amp; JSON Viewer</strong><br /><br />
-      <img src="./docs/images/06-data-center-json.png" alt="DsCrawler Data Center and JSON Viewer" width="100%" />
+      <strong>Output Connectors · Kafka / MySQL / Webhook Delivery &amp; Cache</strong><br /><br />
+      <img src="./docs/images/09-data-connectors.png" alt="DsCrawler External Output Connectors" width="100%" />
     </td>
   </tr>
 </table>
@@ -117,18 +101,10 @@ Configure Cron, interval, or one-time schedules with per-schedule runtime/proxy 
 
 Monitor proxy availability and latency across full-width KPI cards with cross-page bulk actions, and manage local Chrome, Edge, Chromium, or CloakBrowser profiles cleanly from one settings screen.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>Proxy Network · Full-Width Metrics &amp; Bulk Management</strong><br /><br />
-      <img src="./docs/images/07-proxy-network.png" alt="DsCrawler Proxy Network Management" width="100%" />
-    </td>
-    <td width="50%" align="center">
+<p align="center">
       <strong>Runtimes · Chrome, Edge &amp; CloakBrowser Configuration</strong><br /><br />
       <img src="./docs/images/08-runtime-environments.png" alt="DsCrawler Browser Runtime Environments" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ---
 
@@ -212,6 +188,11 @@ All records written by **Emit Output** nodes (`output.emit`) appear in **Data Ce
 ### 7. Custom Compound Nodes (`.gfn`) &amp; Workspace Settings
 
 - **Package `.gfn` Compound Nodes**: Select connected nodes on the canvas or open **Node Manager** to bundle multi-step subflows into reusable `.gfn` packages with typed inputs/outputs that can be exported and imported across machines.
+
+<p align="center">
+      <strong>Node Manager · Extension Packs &amp; Compound Node Packaging</strong><br /><br />
+      <img src="./docs/images/10-node-packages.png" alt="DsCrawler Node Manager and Extension Packs" width="100%" />
+</p>
 - **Workspace &amp; Storage Migration**: Customize light/dark theme, floating dock alignment, window close behavior, task concurrency caps, and migrate your local data directory cleanly via the built-in migration wizard under **Settings**.
 
 ---

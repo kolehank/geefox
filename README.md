@@ -58,35 +58,19 @@ DsCrawler Desktop 是一款开箱即用的跨平台桌面应用，将 **可视�
 
 编辑态支持 AI 助手在右侧实时协驾（自然语言生成节点、自动插入代理节点、自动试跑与质量验收、一键加入计划任务）；只读回放态支持深色模式与底部调试台联动，逐节点审查执行轨迹、耗时统计与输出 JSON 结构。
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>浅色模式 · Studio 画布与 AI 助手协驾</strong><br /><br />
+<p align="center">
+      <strong>浅色模式 · Studio 画布与 DsCrawler Agent 协驾</strong><br /><br />
       <img src="./docs/images/01-studio-agent-light.png" alt="DsCrawler 浅色工作台与 AI 助手" width="100%" />
-    </td>
-    <td width="50%" align="center">
-      <strong>深色模式 · 任务回放与调试台轨迹检查</strong><br /><br />
-      <img src="./docs/images/02-studio-dark-debug.png" alt="DsCrawler 深色模式与调试台" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ### 流程管理与任务中心
 
 集中管理所有采集流程的预览缩略图、计划状态、最近产出数据量与快捷操作；任务中心统一汇总所有手动与定时任务，支持运行中实时暂停/恢复/中断、排队状态跟踪与历史详细追踪。
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>流程管理 · 缩略图总览与状态徽章</strong><br /><br />
+<p align="center">
+      <strong>流程管理 · 缩略图总览与计划状态徽章</strong><br /><br />
       <img src="./docs/images/03-workflows-overview.png" alt="DsCrawler 流程管理总览" width="100%" />
-    </td>
-    <td width="50%" align="center">
-      <strong>任务中心 · 实时进度、耗时与代理标识</strong><br /><br />
-      <img src="./docs/images/04-task-center.png" alt="DsCrawler 任务中心" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ### 计划任务调度与数据中心
 
@@ -95,12 +79,12 @@ DsCrawler Desktop 是一款开箱即用的跨平台桌面应用，将 **可视�
 <table>
   <tr>
     <td width="50%" align="center">
-      <strong>计划任务 · 定时规则、代理绑定与触发统计</strong><br /><br />
-      <img src="./docs/images/05-schedules.png" alt="DsCrawler 计划任务管理" width="100%" />
+      <strong>数据中心 · 详情抽屉、结构化字段与投递回执</strong><br /><br />
+      <img src="./docs/images/06-data-center-json.png" alt="DsCrawler 数据中心与 JSON 详情" width="100%" />
     </td>
     <td width="50%" align="center">
-      <strong>数据中心 · 详情抽屉、缓存联动与 JSON 查看器</strong><br /><br />
-      <img src="./docs/images/06-data-center-json.png" alt="DsCrawler 数据中心与 JSON 详情" width="100%" />
+      <strong>外部输出连接器 · Kafka / MySQL / Webhook 投递与缓存</strong><br /><br />
+      <img src="./docs/images/09-data-connectors.png" alt="DsCrawler 外部输出连接器管理" width="100%" />
     </td>
   </tr>
 </table>
@@ -109,18 +93,10 @@ DsCrawler Desktop 是一款开箱即用的跨平台桌面应用，将 **可视�
 
 代理网络提供横向 KPI 概览卡片、协议与分组筛选、跨页多选批量测试/启用/禁用/删除操作；运行环境中心自动探测本机浏览器安装状态，支持独立参数调优、无头/有头切换与 CloakBrowser 指纹浏览器隔离配置。
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <strong>代理网络 · 横向状态卡片、测速与批量管理</strong><br /><br />
-      <img src="./docs/images/07-proxy-network.png" alt="DsCrawler 代理网络管理" width="100%" />
-    </td>
-    <td width="50%" align="center">
+<p align="center">
       <strong>运行环境 · Chrome / Edge / CloakBrowser 配置与体检</strong><br /><br />
       <img src="./docs/images/08-runtime-environments.png" alt="DsCrawler 浏览器运行环境" width="100%" />
-    </td>
-  </tr>
-</table>
+</p>
 
 ---
 
@@ -209,6 +185,11 @@ DsCrawler Desktop 是一款开箱即用的跨平台桌面应用，将 **可视�
 
 - **复合节点打包**：框选画布中的多个关联节点点击封装按钮（或进入 **节点管理器**），可将一组复杂步骤保存为自带输入参数、内部状态与输出端口的 `.gfn` 自定义复合节点，导出文件即可在另一台电脑直接导入使用。
 - **个性化与数据迁移**：进入 **设置** 页面可切换浅色/深色主题、调整左侧导航岛位置、配置任务关闭行为与默认并发限制；还支持自定义工作区数据存储路径，更换磁盘或迁移目录时提供文件检测与搬运向导。
+
+<p align="center">
+      <strong>节点管理器 · 扩展包安装与复合节点封装</strong><br /><br />
+      <img src="./docs/images/10-node-packages.png" alt="DsCrawler 节点管理器与扩展包" width="100%" />
+</p>
 
 ---
 
