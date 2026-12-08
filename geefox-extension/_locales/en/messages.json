@@ -1,0 +1,126 @@
+{
+  "extDescription": {
+    "message": "Connect GeeFox Desktop to your everyday Chrome or Edge browser and reuse active logins safely."
+  },
+  "popupSubtitleDefault": {
+    "message": "Connect Local Browser"
+  },
+  "popupSubtitleEdge": {
+    "message": "Live Edge Profile"
+  },
+  "popupSubtitleChrome": {
+    "message": "Live Chrome Profile"
+  },
+  "statusOffline": {
+    "message": "Disconnected"
+  },
+  "statusUnpaired": {
+    "message": "Not Paired"
+  },
+  "statusConnected": {
+    "message": "Connected"
+  },
+  "statusRunning": {
+    "message": "Running"
+  },
+  "labelChannel": {
+    "message": "Channel"
+  },
+  "labelManagedTabs": {
+    "message": "Managed Tabs"
+  },
+  "labelAuthorizedTab": {
+    "message": "Authorized Tab"
+  },
+  "channelWaitingWake": {
+    "message": "Waiting for GeeFox"
+  },
+  "channelWaitingPair": {
+    "message": "Waiting for one-click pair"
+  },
+  "channelWaitingDesktop": {
+    "message": "Waiting for Desktop ($PORT$)",
+    "placeholders": {
+      "port": {
+        "content": "$1",
+        "example": "8785"
+      }
+    }
+  },
+  "managedTabsCount": {
+    "message": "$COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "0"
+      }
+    }
+  },
+  "popupNote": {
+    "message": "Only controls tabs created by GeeFox or explicitly authorized by you. Your personal tabs and incognito windows remain untouched. Click \"Connect Browser\" in GeeFox Desktop to pair automatically."
+  },
+  "btnAuthorizeTab": {
+    "message": "Authorize Current Tab"
+  },
+  "btnRevokeTab": {
+    "message": "Revoke Current Tab"
+  },
+  "btnReconnect": {
+    "message": "Reconnect Desktop"
+  },
+  "btnRefreshStatus": {
+    "message": "Refresh Connection"
+  },
+  "btnStopControl": {
+    "message": "Stop GeeFox Control"
+  },
+  "wakeDetected": {
+    "message": "GeeFox extension detected, completing one-click pairing…"
+  },
+  "wakeErrorWithDetail": {
+    "message": "Failed to connect to GeeFox: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "Connection refused"
+      }
+    }
+  },
+  "wakeErrorGeneric": {
+    "message": "Pairing failed. Please make sure GeeFox Desktop is running."
+  },
+  "wakeConnectedKeepOpen": {
+    "message": "Paired! GeeFox extension is connected and waiting for tasks (please keep this browser window open)."
+  },
+  "wakeConnectedAutoClose": {
+    "message": "Paired! Closing this page automatically…"
+  },
+  "errWsConnectFailed": {
+    "message": "Could not connect to Desktop WebSocket"
+  },
+  "errCreateTabFailed": {
+    "message": "Browser failed to create a managed tab."
+  },
+  "errTabNotManaged": {
+    "message": "Tab #$TAB_ID$ is not in the GeeFox managed allowlist; rejected command $METHOD$.",
+    "placeholders": {
+      "tab_id": {
+        "content": "$1",
+        "example": "1"
+      },
+      "method": {
+        "content": "$2",
+        "example": "Page.navigate"
+      }
+    }
+  },
+  "errUnknownBridgeCommand": {
+    "message": "Unknown extension bridge command: $METHOD$",
+    "placeholders": {
+      "method": {
+        "content": "$1",
+        "example": "unknown_cmd"
+      }
+    }
+  }
+}

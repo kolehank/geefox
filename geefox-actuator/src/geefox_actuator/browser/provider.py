@@ -17,6 +17,13 @@ class BrowserProvider(ABC):
 
     kind: str = "playwright"
     active_fingerprint: dict[str, Any] | None = None
+    preserves_user_viewport: bool = False
+    page_scoped_routing_only: bool = False
+    supports_proxy_override: bool = True
+    supports_cloak_fingerprint: bool = True
+
+    def can_reuse_for(self, other: BrowserProvider) -> bool:
+        return type(self) is type(other)
 
     @abstractmethod
     async def start(self) -> Browser:

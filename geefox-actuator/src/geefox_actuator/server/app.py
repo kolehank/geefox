@@ -127,6 +127,44 @@ class LocatorTestRequest(BaseModel):
     captureScreenshot: bool = True
 
 
+class InspectDomRequest(BaseModel):
+    selector: str = "body"
+    maxDepth: int = Field(default=4, ge=1, le=8)
+    maxChildren: int = Field(default=12, ge=1, le=30)
+    maxNodes: int = Field(default=120, ge=10, le=250)
+    includeAttributes: bool = True
+    frameChain: list[str] = Field(default_factory=list)
+
+
+class InspectApiRequest(BaseModel):
+    urlPattern: str = ""
+    includeSample: bool = True
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+class InteractProbeRequest(BaseModel):
+    actionType: Literal[
+        "click",
+        "fill",
+        "press",
+        "hover",
+        "scrollBottom",
+        "goto",
+        "goBack",
+        "removeOverlay",
+        "waitFor",
+    ] = "click"
+    strategy: str = "css"
+    selector: str = ""
+    roleName: str = ""
+    hasText: str = ""
+    text: str = ""
+    pressEnter: bool = False
+    url: str = ""
+    waitMs: int = Field(default=1000, ge=0, le=15000)
+    frameChain: list[str] = Field(default_factory=list)
+
+
 class PreviewViewport(BaseModel):
     width: float
     height: float
@@ -753,7 +791,7 @@ def create_actuator_app(
             raise HTTPException(status_code=409, detail="浏览器正在使用，请在当前操作结束后重试。")
         return {"closed": session_id}
 
-    async def snapshot(session_id: str, *, live: bool = False) -> dict[str, Any]:
+    async def snapshot(session_id: str, *, live: bool = False, quality: int = 78) -> dict[str, Any]:
         empty = {"sessionId": session_id, "url": "", "screenshotBase64": None, "pageVersion": None}
         sess = hub.sessions.get(session_id)
         if sess is None:
@@ -765,14 +803,15 @@ def create_actuator_app(
             url, version = sess.current_page.url, sess.page_version
         except RuntimeError:
             return empty
-        shot = await sess.capture_viewport_base64(quality=78)
+        clamped_quality = min(95, max(20, int(quality)))
+        shot = await sess.capture_viewport_base64(quality=clamped_quality)
         if hub.sessions.get(session_id) is not sess:
             return empty
         return {"sessionId": session_id, "url": url, "pageVersion": version, "screenshotBase64": shot}
 
     @app.get("/sessions/{session_id}/screenshot")
-    async def session_screenshot(session_id: str, live: bool = False) -> dict[str, Any]:
-        return await snapshot(session_id, live=live)
+    async def session_screenshot(session_id: str, live: bool = False, quality: int = 78) -> dict[str, Any]:
+        return await snapshot(session_id, live=live, quality=quality)
 
     @app.get("/sessions/{session_id}/preview-navigation")
     async def preview_navigation(session_id: str) -> dict[str, Any]:
@@ -892,6 +931,69 @@ def create_actuator_app(
                 },
             )
         return res.model_dump()
+
+    @app.post("/sessions/{session_id}/inspect-dom")
+    async def session_inspect_dom(
+        session_id: str,
+        req: InspectDomRequest,
+        sess: BrowserSession = Depends(active_session),
+    ) -> dict[str, Any]:
+        return await sess.inspect_dom(
+            selector=req.selector,
+            max_depth=req.maxDepth,
+            max_children=req.maxChildren,
+            max_nodes=req.maxNodes,
+            include_attributes=req.includeAttributes,
+            frame_chain=req.frameChain,
+        )
+
+    @app.post("/sessions/{session_id}/inspect-api")
+    async def session_inspect_api(
+        session_id: str,
+        req: InspectApiRequest,
+        sess: BrowserSession = Depends(active_session),
+    ) -> dict[str, Any]:
+        return sess.inspect_captured_apis(
+            url_pattern=req.urlPattern,
+            include_sample=req.includeSample,
+            limit=req.limit,
+        )
+
+    @app.post("/sessions/{session_id}/interact")
+    async def session_interact_probe(
+        session_id: str,
+        req: InteractProbeRequest,
+        sess: BrowserSession = Depends(active_session),
+    ) -> dict[str, Any]:
+        res = await sess.interact_probe(
+            action_type=req.actionType,
+            strategy=req.strategy,
+            selector=req.selector,
+            role_name=req.roleName,
+            has_text=req.hasText,
+            text=req.text,
+            press_enter=req.pressEnter,
+            url=req.url,
+            wait_ms=req.waitMs,
+            frame_chain=req.frameChain,
+        )
+        if res.get("ok"):
+            with suppress(Exception):
+                shot = await sess.capture_viewport_base64(quality=75)
+                if shot:
+                    await hub.broadcast(
+                        sess.session_id,
+                        {
+                            "event": "viewport.frame",
+                            "runId": "interact",
+                            "sessionId": sess.session_id,
+                            "pageUrl": sess.current_page.url,
+                            "pageVersion": sess.page_version,
+                            "screenshotBase64": shot,
+                            "timestamp": utc_now_iso(),
+                        },
+                    )
+        return res
 
     @app.post("/sessions/{session_id}/pick-element")
     async def session_pick_element(session_id: str, req: PickElementRequest) -> dict[str, Any]:

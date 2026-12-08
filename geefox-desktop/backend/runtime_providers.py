@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -38,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 
 def runtime_connection_mode(kind: str, mode: str) -> str:
+    if kind == "extension-bridge":
+        return "connect"
     if kind == "cloakbrowser":
         return "launch"
     if mode == "connect" and kind in LOCAL_BROWSER_KINDS:
@@ -170,6 +174,365 @@ def discover_local_browsers() -> dict[str, dict[str, Any]]:
             "executablePath": cloak_path,
             "channel": None,
         },
+    }
+
+
+def _user_browser_data_dir(kind: str) -> Path | None:
+    home = Path.home()
+    local_app = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
+    if kind in ("chrome", "local-chrome"):
+        if sys.platform == "win32":
+            return local_app / "Google" / "Chrome" / "User Data"
+        if sys.platform == "darwin":
+            return home / "Library" / "Application Support" / "Google" / "Chrome"
+        return home / ".config" / "google-chrome"
+    if kind in ("edge", "local-edge"):
+        if sys.platform == "win32":
+            return local_app / "Microsoft" / "Edge" / "User Data"
+        if sys.platform == "darwin":
+            return home / "Library" / "Application Support" / "Microsoft Edge"
+        return home / ".config" / "microsoft-edge"
+    return None
+
+
+def discover_user_browser_profiles(kind: str) -> list[dict[str, str]]:
+    """Read-only scan of native Chrome/Edge `Local State` profile metadata."""
+    data_dir = _user_browser_data_dir(kind)
+    if data_dir is None:
+        return []
+    local_state = data_dir / "Local State"
+    if not local_state.is_file():
+        return []
+    try:
+        raw = json.loads(local_state.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    info_cache = raw.get("profile", {}).get("info_cache") if isinstance(raw, dict) else None
+    if not isinstance(info_cache, dict):
+        return []
+    profiles: list[dict[str, str]] = []
+    for directory, entry in info_cache.items():
+        if not isinstance(entry, dict) or not directory:
+            continue
+        display_name = str(entry.get("name") or entry.get("shortcut_name") or directory).strip() or str(directory)
+        user_name = str(entry.get("user_name") or entry.get("gaia_name") or "").strip()
+        profiles.append({
+            "directory": str(directory),
+            "name": display_name,
+            "userName": user_name,
+        })
+    profiles.sort(key=lambda item: (0 if item["directory"] == "Default" else 1, item["directory"].lower()))
+    return profiles
+
+
+def resolve_user_browser_executable(
+    browser_kind: str = "auto",
+    executable_path: str | None = None,
+) -> tuple[str, str]:
+    """Return `(resolved_kind, executable_path)` for Chrome/Edge user browsers."""
+    custom = str(executable_path or "").strip()
+    if custom:
+        found = browser_executable_file(custom)
+        if not found:
+            raise FileNotFoundError(f"配置的浏览器可执行文件不存在：{custom}")
+        norm_kind = "edge" if ("edge" in browser_kind.lower() or "msedge" in found.lower()) else "chrome"
+        return norm_kind, found
+
+    normalized = str(browser_kind or "auto").strip().lower()
+    if normalized in ("chrome", "local-chrome"):
+        candidates = [("chrome", "local-chrome")]
+    elif normalized in ("edge", "local-edge"):
+        candidates = [("edge", "local-edge")]
+    else:
+        candidates = [("chrome", "local-chrome"), ("edge", "local-edge")]
+
+    for short_kind, local_kind in candidates:
+        path = detect_executable_path(local_kind)
+        if path:
+            return short_kind, path
+    raise FileNotFoundError("未在本机检测到已安装的 Chrome 或 Edge 浏览器。")
+
+
+_CLEAN_ENV_EXACT_KEYS = frozenset({
+    "CHROME_CRASHPAD_PIPE_NAME",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+    "PYTHONNOUSERSITE",
+    "VIRTUAL_ENV",
+})
+_CLEAN_ENV_PREFIXES = ("ELECTRON_", "GEEFOX_", "UV_")
+
+
+def _clean_user_browser_env() -> dict[str, str]:
+    """Return a clean environment stripped of Electron, Crashpad, and GeeFox vars."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in _CLEAN_ENV_EXACT_KEYS
+        and not key.upper().startswith(_CLEAN_ENV_PREFIXES)
+    }
+
+
+def _find_session_explorer_pid() -> int:
+    if sys.platform != "win32":
+        return 0
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    my_sid = wintypes.DWORD(0)
+    if not kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(my_sid)):
+        return 0
+
+    hwnd = user32.GetShellWindow()
+    if hwnd:
+        shell_pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(shell_pid))
+        if shell_pid.value:
+            shell_sid = wintypes.DWORD(0)
+            if (
+                kernel32.ProcessIdToSessionId(shell_pid.value, ctypes.byref(shell_sid))
+                and shell_sid.value == my_sid.value
+            ):
+                return int(shell_pid.value)
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return 0
+    try:
+        pe = _PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(pe)):
+            return 0
+        while True:
+            if pe.szExeFile.lower() == "explorer.exe":
+                psid = wintypes.DWORD(0)
+                if (
+                    kernel32.ProcessIdToSessionId(pe.th32ProcessID, ctypes.byref(psid))
+                    and psid.value == my_sid.value
+                ):
+                    return int(pe.th32ProcessID)
+            if not kernel32.Process32NextW(snap, ctypes.byref(pe)):
+                break
+    finally:
+        kernel32.CloseHandle(snap)
+    return 0
+
+
+def _launch_windows_via_explorer(
+    args: list[str],
+    env: dict[str, str],
+    cwd: str,
+) -> bool:
+    """Spawn a detached Windows process parented by the current session's explorer.exe."""
+    if sys.platform != "win32":
+        return False
+    exp_pid = _find_session_explorer_pid()
+    if not exp_pid:
+        return False
+
+    class _STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.c_void_p),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class _STARTUPINFOEXW(ctypes.Structure):
+        _fields_ = [("StartupInfo", _STARTUPINFOW), ("lpAttributeList", ctypes.c_void_p)]
+
+    class _PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.DeleteProcThreadAttributeList.restype = None
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.c_void_p, ctypes.POINTER(_PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    h_exp = kernel32.OpenProcess(0x0080, False, exp_pid)  # PROCESS_CREATE_PROCESS
+    if not h_exp:
+        return False
+
+    attr_buf = None
+    attr_initialized = False
+    pi = _PROCESS_INFORMATION()
+    try:
+        attr_size = ctypes.c_size_t(0)
+        kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_size))
+        if not attr_size.value:
+            return False
+        attr_buf = ctypes.create_string_buffer(attr_size.value)
+        if not kernel32.InitializeProcThreadAttributeList(attr_buf, 1, 0, ctypes.byref(attr_size)):
+            return False
+        attr_initialized = True
+
+        parent_handle = wintypes.HANDLE(h_exp)
+        if not kernel32.UpdateProcThreadAttribute(
+            attr_buf,
+            0,
+            0x00020000,  # PROC_THREAD_ATTRIBUTE_PARENT_PROCESS
+            ctypes.byref(parent_handle),
+            ctypes.sizeof(parent_handle),
+            None,
+            None,
+        ):
+            return False
+
+        env_entries = [
+            f"{k}={v}\0"
+            for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())
+            if k and "=" not in k and "\0" not in k and "\0" not in v
+        ]
+        env_block = "".join(env_entries) + "\0"
+        env_buf = ctypes.create_unicode_buffer(env_block)
+        cmd_buf = ctypes.create_unicode_buffer(subprocess.list2cmdline(args))
+
+        si = _STARTUPINFOEXW()
+        si.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+        si.StartupInfo.dwFlags = 0x00000001  # STARTF_USESHOWWINDOW
+        si.StartupInfo.wShowWindow = 1       # SW_SHOWNORMAL
+        si.lpAttributeList = ctypes.cast(attr_buf, ctypes.c_void_p)
+
+        creation_flags = (
+            0x00080000    # EXTENDED_STARTUPINFO_PRESENT
+            | 0x00000200  # CREATE_NEW_PROCESS_GROUP
+            | 0x00000400  # CREATE_UNICODE_ENVIRONMENT
+        )
+        ok = kernel32.CreateProcessW(
+            args[0],
+            cmd_buf,
+            None,
+            None,
+            False,
+            creation_flags,
+            ctypes.cast(env_buf, ctypes.c_void_p),
+            cwd,
+            ctypes.byref(si),
+            ctypes.byref(pi),
+        )
+        if not ok:
+            logger.warning("CreateProcessW via explorer.exe failed: winerr=%s", ctypes.get_last_error())
+            return False
+        return True
+    finally:
+        if pi.hThread:
+            kernel32.CloseHandle(pi.hThread)
+        if pi.hProcess:
+            kernel32.CloseHandle(pi.hProcess)
+        if attr_initialized and attr_buf is not None:
+            kernel32.DeleteProcThreadAttributeList(attr_buf)
+        kernel32.CloseHandle(h_exp)
+
+
+def launch_user_browser_for_wake(
+    browser_kind: str,
+    profile_directory: str,
+    wake_url: str,
+    executable_path: str | None = None,
+) -> dict[str, Any]:
+    """Open user's native browser profile to the wake URL without debugging flags."""
+    resolved_kind, exe_path = resolve_user_browser_executable(browser_kind, executable_path)
+    args = [exe_path]
+    prof = str(profile_directory or "").strip()
+    if prof:
+        args.append(f"--profile-directory={prof}")
+    args.append(wake_url)
+    clean_env = _clean_user_browser_env()
+    cwd_path = Path.home()
+    cwd = str(cwd_path if cwd_path.is_dir() else Path(exe_path).parent)
+
+    if sys.platform == "win32":
+        if not _launch_windows_via_explorer(args, clean_env, cwd):
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 1  # SW_SHOWNORMAL
+            breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+            new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            try:
+                subprocess.Popen(
+                    args,
+                    env=clean_env,
+                    cwd=cwd,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=breakaway | new_group,
+                )
+            except OSError:
+                subprocess.Popen(
+                    args,
+                    env=clean_env,
+                    cwd=cwd,
+                    close_fds=True,
+                    startupinfo=startupinfo,
+                    creationflags=new_group,
+                )
+    else:
+        subprocess.Popen(
+            args,
+            env=clean_env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    return {
+        "browserKind": resolved_kind,
+        "executablePath": exe_path,
+        "profileDirectory": prof,
     }
 
 
@@ -979,8 +1342,22 @@ def create_provider_from_profile(
     *,
     pool: DesktopBrowserPool | None = None,
     data_dir: str | Path | None = None,
-) -> DesktopChromiumProvider:
+    extension_hub: Any = None,
+) -> BrowserProvider:
     kind = str(profile.get("kind") or "local-chrome")
+    if kind == "extension-bridge":
+        from .extension_bridge import ExtensionBrowserProvider, normalize_extension_config
+
+        raw_ext = profile.get("extensionConfig")
+        if raw_ext is None and isinstance(profile.get("fingerprintConfig"), dict):
+            raw_ext = profile.get("fingerprintConfig")
+        configured = str(profile.get("executablePath") or "").strip()
+        return ExtensionBrowserProvider(
+            extension_hub,
+            extension_config=normalize_extension_config(raw_ext if isinstance(raw_ext, dict) else None),
+            executable_path=configured or None,
+        )
+
     configured = str(profile.get("executablePath") or "").strip()
     executable_path = (browser_executable_file(configured) or configured) if configured else detect_executable_path(kind)
     mode = runtime_connection_mode(kind, str(profile.get("connectionMode") or ("connect" if kind == "cdp" else "launch")))
@@ -1042,13 +1419,26 @@ async def probe_browser_profile(
     live_launch: bool = False,
     pool: DesktopBrowserPool | None = None,
     data_dir: str | Path | None = None,
+    extension_hub: Any = None,
 ) -> dict[str, Any]:
-    provider = create_provider_from_profile(profile, pool=pool, data_dir=data_dir)
-    report: dict[str, Any] = {"mode": provider.mode, "checkedAt": datetime.now(timezone.utc).isoformat()}
+    provider = create_provider_from_profile(
+        profile,
+        pool=pool,
+        data_dir=data_dir,
+        extension_hub=extension_hub,
+    )
+    report: dict[str, Any] = {
+        "mode": getattr(provider, "mode", "connect"),
+        "checkedAt": datetime.now(timezone.utc).isoformat(),
+    }
     page = None
     try:
         provider.validate()
         if not live_launch:
+            if provider.kind == "extension-bridge":
+                report["extensionConnected"] = bool(
+                    extension_hub is not None and extension_hub.pick_client(getattr(provider, "target_browser", "auto")) is not None
+                )
             return {**report, "status": "not-tested"}
 
         started = time.perf_counter()
@@ -1069,14 +1459,25 @@ async def probe_browser_profile(
         user_agent = str(details.get("ua") or "")
         match = re.search(r"Edg/([0-9.]+)", user_agent)
         browser_version = f"Edge {match[1]}" if match else str(version.get("product") or "Chromium")
+        is_ext = provider.kind == "extension-bridge"
         result: dict[str, Any] = {
             **report,
             "status": "online",
             "latencyMs": round((time.perf_counter() - started) * 1000, 1),
             "kernelVersion": browser_version,
             "webdriver": details["webdriver"],
-            "headless": provider.headless if provider.mode != "connect" else (True if "HeadlessChrome" in user_agent else None),
+            "headless": (
+                False
+                if is_ext
+                else (provider.headless if provider.mode != "connect" else (True if "HeadlessChrome" in user_agent else None))
+            ),
         }
+        if is_ext:
+            result["extensionConnected"] = True
+            ext_client = getattr(provider, "_client", None)
+            if ext_client is not None:
+                result["targetBrowser"] = ext_client.browser_name
+                result["extensionVersion"] = ext_client.extension_version
         if provider.kind == "cloakbrowser":
             active_fp = dict(provider.active_fingerprint or {})
             result["fingerprint"] = {
@@ -1108,11 +1509,28 @@ def bind_desktop_runtime_hook(
     get_active_profile: Callable[[], dict[str, Any]],
     pool: DesktopBrowserPool,
     data_dir: str | Path | None = None,
-) -> None:
+    extension_hub: Any = None,
+) -> Callable[[], None]:
+    prev_provider = core_provider_mod.create_browser_provider
+    prev_session = core_session_mod.create_browser_provider
+
     def create_browser_provider(provider_name: str = "playwright", **kwargs: Any) -> BrowserProvider:
         if provider_name == "playwright":
-            return create_provider_from_profile(get_active_profile(), pool=pool, data_dir=data_dir)
+            return create_provider_from_profile(
+                get_active_profile(),
+                pool=pool,
+                data_dir=data_dir,
+                extension_hub=extension_hub,
+            )
         return _core_create_browser_provider(provider_name, **kwargs)
 
     core_provider_mod.create_browser_provider = create_browser_provider
     core_session_mod.create_browser_provider = create_browser_provider
+
+    def _unbind() -> None:
+        if core_provider_mod.create_browser_provider is create_browser_provider:
+            core_provider_mod.create_browser_provider = prev_provider
+        if core_session_mod.create_browser_provider is create_browser_provider:
+            core_session_mod.create_browser_provider = prev_session
+
+    return _unbind

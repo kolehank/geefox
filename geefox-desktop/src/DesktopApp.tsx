@@ -1635,10 +1635,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     setOperationNotice(updated.probe.status === "error"
       ? {
           state: "error",
-          title: t("{name}检测失败", { name: updated.name }),
+          title: t("{name}检测失败", { name: translateRuntimeMessage(updated.name) }),
           detail: updated.probe.error ? translateRuntimeMessage(updated.probe.error) : undefined,
         }
-      : { state: "success", title: t("{name}检测完成。", { name: updated.name }) });
+      : { state: "success", title: t("{name}检测完成。", { name: translateRuntimeMessage(updated.name) }) });
     return updated;
   };
 
@@ -1787,7 +1787,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             autoSaveWorkflow={generalSettings.autoSaveWorkflow}
             onOpenScreenshotSettings={() => openSettingsPage("task")}
             onOpenScheduleForWorkflow={navTab === "studio-edit" ? handleOpenScheduleForStudioWorkflow : undefined}
-            activeRuntime={activeRuntime ? { id: activeRuntime.id, kind: activeRuntime.kind, name: activeRuntime.name } : null}
+            activeRuntime={activeRuntime ? { id: activeRuntime.id, kind: activeRuntime.kind, name: translateRuntimeMessage(activeRuntime.name) } : null}
             onOpenRuntime={() => setNavTab("runtime")}
             onOpenRuleEdit={
               navTab === "studio-readonly" && activeTaskDetail
@@ -2076,8 +2076,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           <label className="block" htmlFor="desktop-task-runtime">{t("本次浏览器运行环境")}</label>
           <StudioSelect id="desktop-task-runtime" aria-label={t("本次浏览器运行环境")} value={taskRuntimeId} onChange={setTaskRuntimeId}
             disabled={submittingTask} style={{ width: "100%" }}>
-            <StudioSelect.Option value="">{activeRuntime ? t("跟随默认 · {name}", { name: activeRuntime.name }) : t("跟随默认")}</StudioSelect.Option>
-            {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{runtime.name}</StudioSelect.Option>)}
+            <StudioSelect.Option value="">{activeRuntime ? t("跟随默认 · {name}", { name: translateRuntimeMessage(activeRuntime.name) }) : t("跟随默认")}</StudioSelect.Option>
+            {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{translateRuntimeMessage(runtime.name)}</StudioSelect.Option>)}
           </StudioSelect>
           {(() => {
             const hasCloakNodes = (taskRule.workflow.nodes ?? []).some(
@@ -2097,7 +2097,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   <p className="m-0">
                     {cloakReady
                       ? t("此流程使用了 CloakBrowser 专属节点，当前目标运行环境为「{name}」，启动将被拦截。请在上方选择 CloakBrowser 环境。", {
-                          name: selectedRuntime.name,
+                          name: translateRuntimeMessage(selectedRuntime.name),
                         })
                       : t("此流程使用了 CloakBrowser 专属节点，需使用开源版 CloakBrowser 引擎。请前往运行环境安装并启用后再运行。")}
                   </p>

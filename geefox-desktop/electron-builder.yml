@@ -35,6 +35,8 @@ extraResources:
       - "!**/__pycache__/**"
   - from: ../protocol
     to: protocol
+  - from: ../geefox-extension
+    to: extension
   - from: ../geefox-orchestrator/public/logo.svg
     to: logo.svg
   - from: build/icon.png

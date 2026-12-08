@@ -152,6 +152,16 @@ async def test_and_highlight_locator(
             el = raw_loc.nth(i)
             info = await el.evaluate(
                 """(node, idx) => {
+                    const htmlPreview = (node.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 260);
+                    const dataAttrs = {};
+                    let dataCount = 0;
+                    for (const attr of Array.from(node.attributes || [])) {
+                        if (attr.name.startsWith('data-') && !attr.name.startsWith('data-geefox-')) {
+                            dataAttrs[attr.name] = String(attr.value || '').slice(0, 100);
+                            dataCount++;
+                            if (dataCount >= 6) break;
+                        }
+                    }
                     const prevOutline = node.style.outline;
                     const prevBg = node.style.backgroundColor;
                     node.setAttribute('data-dscrawler-hl', String(idx + 1));
@@ -160,12 +170,23 @@ async def test_and_highlight_locator(
                     node.style.outline = '2px solid #2563eb';
                     node.style.backgroundColor = 'rgba(37, 99, 235, 0.10)';
                     const a = node.tagName === 'A' ? node : node.querySelector('a[href]');
+                    const imgEl = node.matches('img, video, source, audio') ? node : node.querySelector('img[src], img[data-src]');
+                    const srcVal = (
+                        node.getAttribute('src')
+                        || node.getAttribute('data-src')
+                        || (imgEl ? (imgEl.currentSrc || imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '') : '')
+                    );
                     return {
                         index: idx,
                         tag: node.tagName.toLowerCase(),
                         text: (node.innerText || node.textContent || '').trim().slice(0, 160),
                         href: a ? a.href : '',
-                        classes: typeof node.className === 'string' ? node.className : ''
+                        src: String(srcVal || '').slice(0, 240),
+                        ariaLabel: (node.getAttribute('aria-label') || '').slice(0, 120),
+                        title: (node.getAttribute('title') || '').slice(0, 120),
+                        classes: typeof node.className === 'string' ? node.className : '',
+                        dataAttrs,
+                        htmlPreview
                     };
                 }""",
                 i,

@@ -33,3 +33,9 @@ def get_node_spec_map() -> dict[str, dict[str, Any]]:
 def load_workflow_schema() -> dict[str, Any]:
     path = _find_protocol_dir() / "gflow.v1.schema.json"
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def load_workflow_templates() -> dict[str, Any]:
+    path = _find_protocol_dir() / "workflow-templates.json"
+    return json.loads(path.read_text(encoding="utf-8"))

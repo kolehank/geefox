@@ -14,6 +14,7 @@ import time
 
 
 ROLES = ("actuator", "agent")
+BREAKAWAY_OK = 0x0800
 KILL_ON_JOB_CLOSE = 0x2000
 JOB_QUERY_AND_TERMINATE = 0x000C
 JOB_BASIC_ACCOUNTING = 1
@@ -77,7 +78,7 @@ def contain_sidecar(token: str | None, role: str) -> None:
         if not job:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = JobLimits()
-        limits.basic.flags = KILL_ON_JOB_CLOSE
+        limits.basic.flags = KILL_ON_JOB_CLOSE | BREAKAWAY_OK
         if not api.SetInformationJobObject(job, JOB_EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())
         if not api.AssignProcessToJobObject(job, api.GetCurrentProcess()):

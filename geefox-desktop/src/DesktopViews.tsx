@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
   Activity, Blocks, CalendarClock, Check, CheckCircle2, CircleAlert, Clock, Copy, Database, Download, ExternalLink, Eye,
-  FilePlus2, FolderOpen, Globe, Loader2, Pause, Pencil, Play, RefreshCw, Search, ShieldAlert, Sparkles, Square, Trash2, Upload, Wrench, X, XCircle,
+  FilePlus2, FolderOpen, Globe, Link2, Loader2, Pause, Pencil, Play, RefreshCw, Search, ShieldAlert, Sparkles, Square, Trash2, Unplug, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
@@ -74,6 +74,45 @@ export const DEFAULT_CLOAK_FINGERPRINT_CONFIG: CloakFingerprintConfig = {
   humanizePreset: "off",
 };
 
+export interface ExtensionRuntimeConfig {
+  targetBrowser: "auto" | "chrome" | "edge";
+  profileDirectory: string;
+  tabOpenMode: "background" | "foreground" | "authorized_first";
+}
+
+export const DEFAULT_EXTENSION_CONFIG: ExtensionRuntimeConfig = {
+  targetBrowser: "auto",
+  profileDirectory: "",
+  tabOpenMode: "background",
+};
+
+export interface ExtensionClientStatus {
+  clientId: string;
+  browserName: string;
+  product: string;
+  extensionVersion: string;
+  authorizedTabId: number | null;
+  managedTabCount: number;
+  connectedAt: number;
+}
+
+export interface ExtensionUserProfileOption {
+  directory: string;
+  name: string;
+}
+
+export interface ExtensionBridgeStatus {
+  connected: boolean;
+  clients: ExtensionClientStatus[];
+  listenPort: number | null;
+  extensionDir: string;
+  extensionDirExists: boolean;
+  userProfiles: {
+    chrome: ExtensionUserProfileOption[];
+    edge: ExtensionUserProfileOption[];
+  };
+}
+
 export interface DesktopRuntimeProfile {
   id: string;
   name: string;
@@ -91,6 +130,7 @@ export interface DesktopRuntimeProfile {
   headless: boolean;
   proxyUrl: string;
   fingerprintConfig?: CloakFingerprintConfig | null;
+  extensionConfig?: ExtensionRuntimeConfig | null;
   persistentSeed?: number | null;
   installation?: {
     installed: boolean;
@@ -106,6 +146,7 @@ export interface DesktopRuntimeProfile {
     kernelVersion?: string;
     webdriver?: boolean | null;
     headless?: boolean | null;
+    extensionConnected?: boolean;
     fingerprint?: CloakProbeFingerprint;
     error?: string;
   };
@@ -821,6 +862,7 @@ function runtimeShortName(kind: string, translate: (key: string) => string): str
   if (kind === "local-edge") return "Edge";
   if (kind === "local-chrome") return "Chrome";
   if (kind === "cloakbrowser") return "CloakBrowser";
+  if (kind === "extension-bridge") return translate("GeeFox 插件");
   return translate("浏览器");
 }
 
@@ -859,7 +901,7 @@ export function RuntimeEnvView({
   onRefreshBootstrap: () => Promise<boolean>;
   onNotice: (notice: OperationNotice) => void;
 }) {
-  const { t, translateRuntimeMessage } = useI18n();
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -868,9 +910,25 @@ export function RuntimeEnvView({
   const [cloakInstall, setCloakInstall] = useState<CloakInstallStatus | null>(null);
   const [pickingField, setPickingField] = useState<"executable" | "profile" | null>(null);
   const [resettingSeed, setResettingSeed] = useState(false);
+  const [extStatus, setExtStatus] = useState<ExtensionBridgeStatus | null>(null);
+  const [pairingExt, setPairingExt] = useState(false);
+  const [disconnectingExt, setDisconnectingExt] = useState(false);
+  const [copiedExtPath, setCopiedExtPath] = useState(false);
   const prevInstallState = useRef<CloakInstallStatus["state"] | null>(null);
   const defaultRuntime = runtimes.find((r) => r.isDefault) || runtimes[0];
   const current = (selectedId ? runtimes.find((r) => r.id === selectedId) : undefined) || defaultRuntime;
+
+  const refreshExtensionStatus = async () => {
+    try {
+      const resp = await fetch("/api/actuator/desktop/extension/status", { cache: "no-store" });
+      if (resp.ok) {
+        const data: ExtensionBridgeStatus = await resp.json();
+        setExtStatus(data);
+      }
+    } catch {
+      /* ignore polling error */
+    }
+  };
 
   const applyInstallSnapshot = (next: CloakInstallStatus, notifyOnFinish: boolean) => {
     const prev = prevInstallState.current;
@@ -911,6 +969,24 @@ export function RuntimeEnvView({
   }, [onRefreshBootstrap]);
 
   useEffect(() => {
+    let active = true;
+    const pollExt = () => {
+      void fetch("/api/actuator/desktop/extension/status", { cache: "no-store" })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data: ExtensionBridgeStatus | null) => {
+          if (active && data) setExtStatus(data);
+        })
+        .catch(() => {});
+    };
+    pollExt();
+    const timer = window.setInterval(pollExt, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
     if (cloakInstall?.state !== "running") return;
     let active = true;
     const poll = () => {
@@ -936,9 +1012,15 @@ export function RuntimeEnvView({
   const draft = drafts[current.id] ?? {};
   const isLocalBrowser = current.kind === "local-chrome" || current.kind === "local-edge";
   const isCloakBrowser = current.kind === "cloakbrowser";
+  const isExtensionBridge = current.kind === "extension-bridge";
   const savedMode = current.connectionMode ?? "launch";
-  const effectiveMode = isCloakBrowser ? "launch" : isLocalBrowser && savedMode === "connect" ? "local-cdp" : savedMode;
+  const effectiveMode = isExtensionBridge ? "connect" : isCloakBrowser ? "launch" : isLocalBrowser && savedMode === "connect" ? "local-cdp" : savedMode;
   const config = { ...current, connectionMode: effectiveMode, ...draft };
+  const extConfig: ExtensionRuntimeConfig = {
+    ...DEFAULT_EXTENSION_CONFIG,
+    ...(current.extensionConfig ?? {}),
+    ...(draft.extensionConfig ?? {}),
+  };
   const fpConfig: CloakFingerprintConfig = {
     ...DEFAULT_CLOAK_FINGERPRINT_CONFIG,
     ...(current.fingerprintConfig ?? {}),
@@ -947,6 +1029,9 @@ export function RuntimeEnvView({
   const installation = bootstrapLive ? current.installation : undefined;
   const updateDraft = (patch: Partial<DesktopRuntimeProfile>) => {
     setDrafts((previous) => ({ ...previous, [current.id]: { ...previous[current.id], ...patch } }));
+  };
+  const updateExtConfig = (patch: Partial<ExtensionRuntimeConfig>) => {
+    updateDraft({ extensionConfig: { ...extConfig, ...patch } });
   };
   const updateFp = (patch: Partial<CloakFingerprintConfig>) => {
     updateDraft({ fingerprintConfig: { ...fpConfig, ...patch } });
@@ -967,7 +1052,7 @@ export function RuntimeEnvView({
       : t("每次任务随机");
   const reportRows: Array<[string, string | undefined]> = report?.status === "online" ? [
     [t("实际模式"), report.mode === "local-cdp" ? t("本地CDP连接")
-      : report.mode === "connect" ? t("连接已打开的浏览器") : isLocalBrowser ? t("本地启动") : t("启动本机浏览器")],
+      : report.mode === "connect" ? (isExtensionBridge ? t("GeeFox 扩展桥接") : t("连接已打开的浏览器")) : isLocalBrowser ? t("本地启动") : t("启动本机浏览器")],
     [t("连接耗时"), report.latencyMs == null ? undefined : formatDuration(report.latencyMs)],
     [t("浏览器版本"), report.kernelVersion],
     ["navigator.webdriver", report.webdriver == null ? t("未暴露") : String(report.webdriver)],
@@ -1041,8 +1126,99 @@ export function RuntimeEnvView({
     cloakInstall.state === "running"
     || (cloakInstall.state === "error" && !installation?.installed && !isManualConfig)
   );
-  const showUninstalledCard = bootstrapLive && current.kind !== "cdp"
+  const showUninstalledCard = bootstrapLive && current.kind !== "cdp" && current.kind !== "extension-bridge"
     && !installation?.installed && !isManualConfig;
+
+  const handlePairExtension = async () => {
+    if (pairingExt) return;
+    setPairingExt(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/extension/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetBrowser: extConfig.targetBrowser,
+          profileDirectory: extConfig.profileDirectory,
+          runtimeId: current.id,
+          lang: locale,
+        }),
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => null);
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("唤醒用户浏览器配对失败。"));
+      }
+      onNotice({
+        state: "success",
+        title: t("已打开浏览器自动配对页"),
+        detail: t("若已加载「GeeFox」扩展，1 秒内将自动完成连接；否则请按页面指引首次加载扩展。"),
+      });
+      await refreshExtensionStatus();
+      window.setTimeout(() => { void refreshExtensionStatus(); }, 1200);
+    } catch (error) {
+      onNotice({
+        state: "error",
+        title: t("一键连接浏览器失败"),
+        detail: error instanceof Error ? translateRuntimeMessage(error.message) : undefined,
+      });
+    } finally {
+      setPairingExt(false);
+    }
+  };
+
+  const handleOpenExtensionFolder = async () => {
+    try {
+      if (desktopBridge?.openExtensionFolder) {
+        const res = await desktopBridge.openExtensionFolder();
+        if ("error" in res) throw new Error(res.error);
+        return;
+      }
+      const resp = await fetch("/api/actuator/desktop/extension/open-folder", { method: "POST" });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => null);
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("打开扩展目录失败。"));
+      }
+    } catch (error) {
+      onNotice({
+        state: "error",
+        title: t("打开扩展目录失败"),
+        detail: error instanceof Error ? translateRuntimeMessage(error.message) : undefined,
+      });
+    }
+  };
+
+  const handleDisconnectExtension = async () => {
+    if (disconnectingExt) return;
+    setDisconnectingExt(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/extension/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ closeOwned: false }),
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => null);
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("断开扩展控制失败。"));
+      }
+      await refreshExtensionStatus();
+      onNotice({ state: "success", title: t("已释放扩展受控标签页调试会话") });
+    } catch (error) {
+      onNotice({
+        state: "error",
+        title: t("断开扩展控制失败"),
+        detail: error instanceof Error ? translateRuntimeMessage(error.message) : undefined,
+      });
+    } finally {
+      setDisconnectingExt(false);
+    }
+  };
+
+  const handleCopyExtPath = () => {
+    if (!extStatus?.extensionDir) return;
+    void navigator.clipboard?.writeText(extStatus.extensionDir).then(() => {
+      setCopiedExtPath(true);
+      window.setTimeout(() => setCopiedExtPath(false), 1800);
+    }).catch(() => {});
+  };
 
   const handleInstallBrowser = async () => {
     const url = officialDownloadUrl(current.kind);
@@ -1170,8 +1346,22 @@ export function RuntimeEnvView({
                 <BrowserLogo kind={rt.logoKey} size={42} />
               </div>
               <h3 className="text-base font-bold tracking-tight text-[var(--fg)]">{translateRuntimeMessage(rt.name)}</h3>
-              <span className={`desktop-badge mt-2 ${local?.installed ? "desktop-badge-success" : "desktop-badge-neutral"}`}>
-                {rt.kind === "cdp" ? t("外部连接") : !local ? t("等待检测") : local.installed ? t("已安装") : t("未安装")}
+              <span className={`desktop-badge mt-2 ${
+                rt.kind === "extension-bridge"
+                  ? (extStatus?.connected ? "desktop-badge-success" : "desktop-badge-neutral")
+                  : local?.installed
+                    ? "desktop-badge-success"
+                    : "desktop-badge-neutral"
+              }`}>
+                {rt.kind === "cdp"
+                  ? t("外部连接")
+                  : rt.kind === "extension-bridge"
+                    ? (extStatus?.connected ? t("插件已连接") : t("待配对"))
+                    : !local
+                      ? t("等待检测")
+                      : local.installed
+                        ? t("已安装")
+                        : t("未安装")}
               </span>
               <p className="text-xs mt-2 leading-relaxed flex-1 text-[var(--muted)]">{translateRuntimeMessage(rt.summary)}</p>
               <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3.5">
@@ -1191,7 +1381,7 @@ export function RuntimeEnvView({
                     <span>{t("当前默认环境")}</span>
                   </span>
                 ) : (() => {
-                  const canSetDefault = rt.kind === "cdp" || Boolean(local?.installed);
+                  const canSetDefault = rt.kind === "cdp" || rt.kind === "extension-bridge" || Boolean(local?.installed);
                   return (
                     <StudioButton
                       className="studio-button !min-h-7 !px-2.5"
@@ -1234,7 +1424,7 @@ export function RuntimeEnvView({
             </div>
             <div className="flex items-center gap-2">
               {!current.isDefault && (() => {
-                const canSetCurrentDefault = current.kind === "cdp" || Boolean(installation?.installed);
+                const canSetCurrentDefault = current.kind === "cdp" || current.kind === "extension-bridge" || Boolean(installation?.installed);
                 return (
                   <StudioButton
                     className="studio-button"
@@ -1359,6 +1549,166 @@ export function RuntimeEnvView({
                   <span>{t("安装")}</span>
                 </StudioButton>
               </div>
+            </div>
+          ) : isExtensionBridge ? (
+            <div className="space-y-4 text-xs">
+              {(() => {
+                const extClients = extStatus?.clients ?? [];
+                const activeClient = extClients[0];
+                const rawProfiles = extConfig.targetBrowser === "chrome"
+                  ? (extStatus?.userProfiles.chrome ?? []).map((p) => ({ ...p, browser: "Chrome" }))
+                  : extConfig.targetBrowser === "edge"
+                    ? (extStatus?.userProfiles.edge ?? []).map((p) => ({ ...p, browser: "Edge" }))
+                    : [
+                        ...(extStatus?.userProfiles.chrome ?? []).map((p) => ({ ...p, browser: "Chrome" })),
+                        ...(extStatus?.userProfiles.edge ?? []).map((p) => ({ ...p, browser: "Edge" })),
+                      ];
+                const profileOptions: Array<{ value: string; label: string }> = [];
+                const seenDirs = new Set<string>();
+                for (const item of rawProfiles) {
+                  if (seenDirs.has(item.directory)) continue;
+                  seenDirs.add(item.directory);
+                  const prefix = extConfig.targetBrowser === "auto" ? `${item.browser} · ` : "";
+                  profileOptions.push({
+                    value: item.directory,
+                    label: `${prefix}${item.name} (${item.directory})`,
+                  });
+                }
+                if (extConfig.profileDirectory && !seenDirs.has(extConfig.profileDirectory)) {
+                  profileOptions.push({ value: extConfig.profileDirectory, label: extConfig.profileDirectory });
+                }
+
+                return (
+                  <>
+                    <div className="p-3.5 rounded-xl bg-[var(--surface-inset)] border border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                            extStatus?.connected ? "bg-[var(--success)]" : "bg-[var(--warning)]"
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--fg)]">
+                            {extStatus?.connected && activeClient
+                              ? t("已连接：{product}（受控 {count} 个标签页）", {
+                                  product: `${activeClient.browserName.toUpperCase()} · ${activeClient.product}`,
+                                  count: String(activeClient.managedTabCount),
+                                })
+                              : t("等待「GeeFox」扩展接入")}
+                          </div>
+                          <p className="text-[var(--muted)] mt-0.5">
+                            {extStatus?.connected
+                              ? t("运行流程与 Agent 探索时将自动复用您的日常登录态与 Cookie。")
+                              : t("点击下方「一键连接浏览器」即可自动唤醒并零输入完成配对。")}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StudioButton
+                          className="studio-button primary-button"
+                          disabled={pairingExt}
+                          onClick={() => void handlePairExtension()}
+                        >
+                          {pairingExt ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
+                          <span>{pairingExt ? t("正在唤醒...") : t("一键连接浏览器")}</span>
+                        </StudioButton>
+                        <StudioButton className="studio-button" onClick={() => void handleOpenExtensionFolder()}>
+                          <FolderOpen size={13} />
+                          <span>{t("打开扩展目录")}</span>
+                        </StudioButton>
+                        {extStatus?.connected && (
+                          <StudioButton
+                            className="studio-button"
+                            disabled={disconnectingExt}
+                            onClick={() => void handleDisconnectExtension()}
+                          >
+                            {disconnectingExt ? <Loader2 size={13} className="animate-spin" /> : <Unplug size={13} />}
+                            <span>{t("断开控制")}</span>
+                          </StudioButton>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      <div className="space-y-1.5">
+                        <label className="block font-semibold text-[var(--fg)]" htmlFor="ext-target-browser">
+                          {t("目标浏览器")}
+                        </label>
+                        <StudioSelect
+                          id="ext-target-browser"
+                          aria-label={t("目标浏览器")}
+                          style={{ width: "100%" }}
+                          value={extConfig.targetBrowser}
+                          onChange={(val) => updateExtConfig({ targetBrowser: val as ExtensionRuntimeConfig["targetBrowser"] })}
+                        >
+                          <StudioSelect.Option value="auto">{t("智能识别（优先复用已连接的浏览器）")}</StudioSelect.Option>
+                          <StudioSelect.Option value="chrome">Google Chrome</StudioSelect.Option>
+                          <StudioSelect.Option value="edge">Microsoft Edge</StudioSelect.Option>
+                        </StudioSelect>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block font-semibold text-[var(--fg)]" htmlFor="ext-profile-dir">
+                          {t("用户配置档 (Profile)")}
+                        </label>
+                        <StudioSelect
+                          id="ext-profile-dir"
+                          aria-label={t("用户配置档 (Profile)")}
+                          style={{ width: "100%" }}
+                          value={extConfig.profileDirectory}
+                          onChange={(val) => updateExtConfig({ profileDirectory: String(val) })}
+                        >
+                          <StudioSelect.Option value="">{t("自动使用当前默认配置")}</StudioSelect.Option>
+                          {profileOptions.map((opt) => (
+                            <StudioSelect.Option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </StudioSelect.Option>
+                          ))}
+                        </StudioSelect>
+                      </div>
+
+                      <div className="space-y-1.5 md:col-span-2">
+                        <label className="block font-semibold text-[var(--fg)]" htmlFor="ext-tab-open-mode">
+                          {t("受控标签页打开方式")}
+                        </label>
+                        <StudioSelect
+                          id="ext-tab-open-mode"
+                          aria-label={t("受控标签页打开方式")}
+                          style={{ width: "100%" }}
+                          value={extConfig.tabOpenMode}
+                          onChange={(val) => updateExtConfig({ tabOpenMode: val as ExtensionRuntimeConfig["tabOpenMode"] })}
+                        >
+                          <StudioSelect.Option value="background">{t("后台静默新开标签页（推荐，不打断当前浏览）")}</StudioSelect.Option>
+                          <StudioSelect.Option value="foreground">{t("前台打开并切换激活标签页")}</StudioSelect.Option>
+                          <StudioSelect.Option value="authorized_first">{t("优先接管已在扩展弹窗授权的标签页")}</StudioSelect.Option>
+                        </StudioSelect>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[var(--surface-raised)] border border-[var(--line)] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-[var(--fg)]">{t("首次安装指南（仅需 3 步）")}</strong>
+                        {extStatus?.extensionDir && (
+                          <StudioButton className="studio-button !min-h-6 !px-2" onClick={handleCopyExtPath}>
+                            {copiedExtPath ? <Check size={12} /> : <Copy size={12} />}
+                            <span>{copiedExtPath ? t("已复制目录") : t("复制目录")}</span>
+                          </StudioButton>
+                        )}
+                      </div>
+                      <ol className="list-decimal pl-5 space-y-1 text-[var(--muted)] leading-relaxed">
+                        <li>{t("在 Chrome 打开 chrome://extensions 或 Edge 打开 edge://extensions，开启右上角「开发者模式」。")}</li>
+                        <li>{t("点击「加载已解压的扩展程序」，选择上方「打开扩展目录」指向的文件夹。")}</li>
+                        <li>{t("回到 GeeFox 点击「一键连接浏览器」，扩展将自动完成配对并建立长连接，全程无需输入任何地址或 Token。")}</li>
+                      </ol>
+                      {extStatus?.extensionDir && (
+                        <code className="block px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-[11px] break-all text-[var(--fg)]">
+                          {extStatus.extensionDir}
+                        </code>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">

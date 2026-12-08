@@ -21,8 +21,23 @@ from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.server.sessions import workflow_session_id
-from geefox_agent.graph_builder import CanvasGraphBuilder, ConnectionScopeError
+from geefox_agent.graph_builder import BatchUpsertError, CanvasGraphBuilder, ConnectionScopeError
 from geefox_agent.quality import OutputReview, has_sample, output_samples, preview_rows, review_output
+from geefox_agent.recipes import RECIPES, get_recipe, suggest_recipes_for_recon
+
+
+_NODE_POLICY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "Optional runtime reliability policy (timeouts, retries, error fallback, random jitter delay)",
+    "properties": {
+        "timeoutMs": {"type": "integer", "minimum": 100},
+        "retryCount": {"type": "integer", "minimum": 0},
+        "retryBackoffMs": {"type": "integer", "minimum": 0},
+        "onError": {"type": "string", "enum": ["fail", "continue_with_null", "fallback_value"]},
+        "fallbackValue": {},
+        "jitterDelayMs": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+    },
+}
 
 
 OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
@@ -60,8 +75,8 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "function": {
             "name": "actuator_interact_and_recon",
             "description": (
-                "Perform an exploratory browser interaction in geefox-actuator (e.g. click a detail link, close a modal, "
-                "click a tab, or scroll to trigger lazy loading) and immediately return the updated live DOM structure."
+                "Perform an exploratory browser interaction in geefox-actuator (click/fill/press/hover/scroll/goto/goBack/removeOverlay/waitFor) "
+                "using CSS, text, role, or XPath locators, and return BOTH the interaction outcome (errors, URL change, new tab) and the updated live DOM structure."
             ),
             "parameters": {
                 "type": "object",
@@ -69,10 +84,76 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "properties": {
                     "actionType": {
                         "type": "string",
-                        "enum": ["click", "scrollBottom", "goto", "goBack", "removeOverlay"],
+                        "enum": ["click", "fill", "press", "hover", "scrollBottom", "goto", "goBack", "removeOverlay", "waitFor"],
                     },
-                    "selector": {"type": "string", "description": "CSS selector for click or removeOverlay"},
-                    "url": {"type": "string", "description": "URL when actionType == goto"},
+                    "strategy": {
+                        "type": "string",
+                        "enum": ["css", "xpath", "role", "text", "label", "placeholder", "testId"],
+                        "default": "css",
+                    },
+                    "selector": {"type": "string", "description": "Target locator string for click/fill/press/hover/removeOverlay/waitFor"},
+                    "roleName": {"type": "string", "description": "Accessible role name when strategy == 'role'"},
+                    "hasText": {"type": "string", "description": "Optional text filter inside matched element"},
+                    "text": {"type": "string", "description": "Text to fill when actionType == 'fill', or key name when actionType == 'press' (e.g. 'Enter')"},
+                    "pressEnter": {"type": "boolean", "default": False, "description": "Press Enter right after fill"},
+                    "url": {"type": "string", "description": "URL when actionType == 'goto'"},
+                    "waitMs": {"type": "integer", "default": 900, "description": "Wait duration in ms after interaction or timeout for waitFor"},
+                    "frameChain": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "actuator_inspect_dom",
+            "description": (
+                "Inspect the pruned live HTML DOM subtree under a CSS selector (including href, src, data-src, data-* attributes, "
+                "open Shadow DOM, and iframes via frameChain) so you can see exact child structure instead of guessing selectors."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "default": "body", "description": "CSS selector of the container/element to inspect"},
+                    "maxDepth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+                    "maxChildren": {"type": "integer", "minimum": 1, "maximum": 30, "default": 12},
+                    "includeAttributes": {"type": "boolean", "default": True},
+                    "frameChain": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "actuator_inspect_api",
+            "description": (
+                "Inspect captured XHR/Fetch JSON responses from the live browser session, returning queryParams, postDataPreview, "
+                "inferred JSON schema, detectedListPaths (e.g. data.items), and a bounded response sample."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "urlPattern": {"type": "string", "description": "Substring or glob pattern to filter captured API URLs (omit for recent APIs)"},
+                    "includeSample": {"type": "boolean", "default": True},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "actuator_view_screenshot",
+            "description": (
+                "Capture/attach the current browser viewport screenshot for visual inspection (use when recon shows suspicious layout, "
+                "login wall, CAPTCHA/bot challenge, blocking modal, skeleton screen, or 0 selector matches)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {"type": "string", "description": "Why visual inspection is needed"},
+                    "quality": {"type": "integer", "minimum": 20, "maximum": 95, "default": 65},
                 },
             },
         },
@@ -129,8 +210,78 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "canvas_describe_node",
-            "description": "Read the exact node configuration, default values, conditional inputs, and output contract before using an unfamiliar node.",
-            "parameters": {"type": "object", "required": ["type"], "properties": {"type": {"type": "string"}}},
+            "description": "Read exact node configuration, default values, conditional inputs, and output contract for one (`type`) or multiple (`types`) node types before configuring unfamiliar nodes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "description": "Single node type"},
+                    "types": {"type": "array", "items": {"type": "string"}, "description": "Batch list of node types to inspect together"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "canvas_get_recipe",
+            "description": "Fetch a standard, validated GFlow workflow blueprint (nodes + wiring + pitfalls) for a common crawling pattern.",
+            "parameters": {
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "enum": list(RECIPES.keys()),
+                        "description": "Blueprint pattern name",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "canvas_get_workflow",
+            "description": "Read the exact current live workflow topology (nodes, parentIds, edges, configKeys, and any scopeIssues).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "canvas_upsert_nodes",
+            "description": (
+                "Atomically build or update a multi-node workflow (or subgraph) in topological order in a single call while still streaming progressive canvas patches to the UI. "
+                "Rolls back cleanly on any availability or scope error."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["nodes"],
+                "properties": {
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "type", "label", "config"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "slug": {"type": "string"},
+                                "type": {"type": "string"},
+                                "label": {"type": "string"},
+                                "parentId": {"type": "string"},
+                                "connectFromId": {"type": "string"},
+                                "connectFromHandle": {"type": "string", "default": "out"},
+                                "config": {"type": "object"},
+                                "policy": _NODE_POLICY_SCHEMA,
+                                "reason": {"type": "string"},
+                            },
+                        },
+                    },
+                    "reason": {"type": "string", "description": "Brief summary of this workflow batch"},
+                },
+            },
         },
     },
     {
@@ -157,6 +308,7 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                         "description": "Source handle ('out', 'if_true', 'else', 'catch')",
                     },
                     "config": {"type": "object", "description": "Node configuration matching node-specs.json"},
+                    "policy": _NODE_POLICY_SCHEMA,
                     "reason": {"type": "string", "description": "Short user-facing reason for this node or edit. For repairs, cite the observed input, output, or failure."},
                 },
             },
@@ -511,10 +663,13 @@ class ActuatorToolkit:
         session_id: str | None = None,
         workspace_session_id: str | None = None,
         catalog: dict[str, Any] | None = None,
+        active_runtime: dict[str, Any] | None = None,
     ) -> None:
         self.graph = graph_builder
         self.actuator_url = actuator_url.rstrip("/")
         self.catalog = catalog or {}
+        self._active_runtime = active_runtime
+        self._is_extension_runtime = isinstance(active_runtime, dict) and active_runtime.get("kind") == "extension-bridge"
         self._session_id = session_id or f"agent_{uuid.uuid4().hex}"
         self._workspace_session_id = workspace_session_id
         self._lease_id = f"agent-{uuid.uuid4().hex}"
@@ -526,6 +681,7 @@ class ActuatorToolkit:
         self._last_run_ok = False
         self._last_graph: list[Any] | None = None
         self._active_proxy: dict[str, Any] | None = None
+        self._last_screenshot_b64: str | None = None
 
     def _graph_state(self) -> list[Any]:
         workflow = self.graph.snapshot_dict()
@@ -547,6 +703,7 @@ class ActuatorToolkit:
         self._last_run_ok = False
         self._debug_runner = None
         self._active_proxy = None
+        self._last_screenshot_b64 = None
 
     async def _use_remote_actuator(self) -> bool:
         if self._local_session is not None:
@@ -604,16 +761,51 @@ class ActuatorToolkit:
             return await self._tool_recon_page(args)
         if name == "actuator_interact_and_recon":
             return await self._tool_interact_and_recon(args)
+        if name == "actuator_inspect_dom":
+            return await self._tool_inspect_dom(args)
+        if name == "actuator_inspect_api":
+            return await self._tool_inspect_api(args)
+        if name == "actuator_view_screenshot":
+            return await self._tool_view_screenshot(args)
         if name == "actuator_test_locator":
             return await self._tool_test_locator(args)
         if name == "canvas_set_workflow_meta":
             patches = self.graph.set_meta(str(args.get("name", "爬虫流程")), str(args.get("description", "")))
             return {"ok": True, "name": self.graph.workflow.name}, patches, None
         if name == "canvas_describe_node":
-            spec = self.graph.describe_node(args["type"])
+            types_arg = args.get("types")
+            if isinstance(types_arg, list) and types_arg:
+                specs: dict[str, Any] = {}
+                missing: list[str] = []
+                for raw_t in types_arg[:12]:
+                    nt = str(raw_t).strip()
+                    if not nt:
+                        continue
+                    spec = self.graph.describe_node(nt)
+                    if spec is None:
+                        missing.append(nt)
+                    else:
+                        specs[nt] = spec
+                return {"ok": True, "specs": specs, "missing": missing}, [], None
+            single_type = str(args.get("type") or "").strip()
+            if not single_type:
+                raise ValueError("请提供 type 或 types 参数。")
+            spec = self.graph.describe_node(single_type)
             if spec is None:
-                raise ValueError(f"节点类型 {args['type']!r} 未注册。")
+                raise ValueError(f"节点类型 {single_type!r} 未注册。")
             return {"ok": True, "spec": spec}, [], None
+        if name == "canvas_get_recipe":
+            pattern = str(args.get("pattern") or "").strip()
+            recipe = get_recipe(pattern)
+            if recipe is None:
+                return {
+                    "ok": False,
+                    "error": f"未找到编排模板 {pattern!r}。",
+                    "availablePatterns": list(RECIPES.keys()),
+                }, [], None
+            return {"ok": True, "recipe": recipe}, [], None
+        if name == "canvas_get_workflow":
+            return {"ok": True, "workflow": self.graph.topology_summary()}, [], None
         if name == "canvas_search_custom_nodes":
             return {"ok": True, "nodes": self.graph.search_custom_nodes(str(args.get("query", "")))}, [], None
         if name == "agent_request_node_setup":
@@ -649,6 +841,7 @@ class ActuatorToolkit:
                     parent_id=args.get("parentId"),
                     connect_from_id=args.get("connectFromId"),
                     connect_from_handle=str(args.get("connectFromHandle", "out")),
+                    policy=args.get("policy"),
                 )
                 issues = self.graph.scope_issues(node_dict["id"])
             except ConnectionScopeError as exc:
@@ -674,6 +867,8 @@ class ActuatorToolkit:
                 ],
                 "totalNodes": len(self.graph.workflow.nodes),
             }, patches, None
+        if name == "canvas_upsert_nodes":
+            return self._tool_upsert_nodes(args)
         if name == "canvas_remove_node":
             patches = self.graph.remove_node(str(args["nodeId"]))
             return {"ok": True, "removed": args["nodeId"]}, patches, None
@@ -749,6 +944,16 @@ class ActuatorToolkit:
         self,
         args: dict[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        if self._is_extension_runtime:
+            return (
+                {
+                    "ok": False,
+                    "errorCode": "PROXY_UNSUPPORTED_IN_EXTENSION_MODE",
+                    "error": "当前为「GeeFox 插件连接」真实浏览器模式，沿用用户浏览器现有网络环境，不支持动态切换代理。",
+                },
+                [],
+                None,
+            )
         mode = str(args.get("mode") or "direct").strip().lower()
         proxy_id = str(args.get("proxyId") or "").strip() or None
         proxy_url = str(args.get("proxyUrl") or "").strip() or None
@@ -819,16 +1024,18 @@ class ActuatorToolkit:
         explicit_pid = str(args.get("proxyId") or "").strip() or None
         if explicit_pid and not explicit_mode:
             explicit_mode = "profile"
-        if explicit_mode is not None:
-            req_body["proxyMode"] = explicit_mode
-        if explicit_pid is not None:
-            req_body["proxyId"] = explicit_pid
+        if not self._is_extension_runtime:
+            if explicit_mode is not None:
+                req_body["proxyMode"] = explicit_mode
+            if explicit_pid is not None:
+                req_body["proxyId"] = explicit_pid
 
         is_remote = await self._use_remote_actuator()
+        recon_timeout = 60.0 if self._is_extension_runtime else 45.0
 
         async def _attempt_recon(payload: dict[str, Any]) -> dict[str, Any]:
             if is_remote:
-                async with httpx.AsyncClient(timeout=45.0, trust_env=False) as client:
+                async with httpx.AsyncClient(timeout=recon_timeout, trust_env=False) as client:
                     resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=payload)
                     if not resp.is_success:
                         try:
@@ -858,7 +1065,8 @@ class ActuatorToolkit:
         except Exception as exc:
             first_err = exc
             allow_fallback = (
-                is_remote
+                not self._is_extension_runtime
+                and is_remote
                 and explicit_mode != "direct"
                 and explicit_pid is None
                 and self._active_proxy is None
@@ -919,12 +1127,19 @@ class ActuatorToolkit:
             elif isinstance(report.get("proxy"), dict) and report["proxy"].get("id"):
                 self._active_proxy = report["proxy"]
 
+        self._last_screenshot_b64 = report.get("screenshotBase64")
+
         # Strip screenshot bytes from LLM context to keep token budget lean while forwarding summary to UI
         llm_summary: dict[str, Any] = {
             "sessionId": report.get("sessionId"),
             "dom": report.get("dom"),
             "capturedJsonApis": report.get("capturedJsonApis", []),
         }
+        if isinstance(report.get("diagnostics"), dict) and report["diagnostics"]:
+            llm_summary["diagnostics"] = report["diagnostics"]
+        recs = suggest_recipes_for_recon(llm_summary)
+        if recs:
+            llm_summary["recommendedRecipes"] = recs
         if self._active_proxy is not None:
             llm_summary["proxyUsed"] = self._active_proxy
         if auto_switched:
@@ -932,22 +1147,252 @@ class ActuatorToolkit:
             llm_summary["proxyFallbackNote"] = fallback_note
         ui_evt = {
             "type": "recon_summary",
-            "recon": llm_summary,
+            "recon": dict(llm_summary),
         }
         return llm_summary, [], ui_evt
+
+    def _tool_upsert_nodes(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        raw_nodes = args.get("nodes")
+        if not isinstance(raw_nodes, list) or not raw_nodes:
+            return {"ok": False, "error": "nodes 必须是非空数组。", "failedIndex": 0}, [], None
+
+        for idx, item in enumerate(raw_nodes):
+            if not isinstance(item, dict):
+                return {"ok": False, "error": f"第 {idx} 项节点定义必须是对象。", "failedIndex": idx}, [], None
+            node_type = str(item.get("type") or "").strip()
+            node_id = str(item.get("id") or "").strip() or None
+            if node_type:
+                avail = self.graph.get_node_availability(node_type)
+                if avail.get("usable") is False:
+                    return {
+                        "ok": False,
+                        "errorCode": "NODE_UNAVAILABLE",
+                        "failedIndex": idx,
+                        "failedNodeId": node_id,
+                        "error": f"节点 {node_type} 当前不可用（{avail.get('reason') or '尚未配置或已停用'}）。禁止写入不可用节点，请调用 agent_request_node_setup 引导用户配置并开启该节点。",
+                        "availability": avail,
+                    }, [], None
+
+        try:
+            summaries, patches = self.graph.upsert_nodes(raw_nodes)
+        except BatchUpsertError as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "failedIndex": exc.failed_index,
+                "failedNodeId": exc.failed_node_id,
+                "scopeIssues": exc.scope_issues,
+            }, [], None
+
+        return {
+            "ok": True,
+            "count": len(summaries),
+            "nodes": summaries,
+            "totalNodes": len(self.graph.workflow.nodes),
+        }, patches, None
+
+    async def _tool_inspect_dom(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        selector = str(args.get("selector") or "body")
+        max_depth = int(args.get("maxDepth", 4))
+        max_children = int(args.get("maxChildren", 12))
+        include_attrs = bool(args.get("includeAttributes", True))
+        frame_chain = list(args.get("frameChain") or [])
+
+        if await self._use_remote_actuator():
+            payload = {
+                "selector": selector,
+                "maxDepth": max_depth,
+                "maxChildren": max_children,
+                "includeAttributes": include_attrs,
+                "frameChain": frame_chain,
+            }
+            async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+                resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/inspect-dom", json=payload)
+                resp.raise_for_status()
+                res = resp.json()
+        else:
+            sess = await self._get_local_session()
+            res = await sess.inspect_dom(
+                selector=selector,
+                max_depth=max_depth,
+                max_children=max_children,
+                include_attributes=include_attrs,
+                frame_chain=frame_chain,
+            )
+        return res, [], None
+
+    async def _tool_inspect_api(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        url_pattern = str(args.get("urlPattern") or "")
+        include_sample = bool(args.get("includeSample", True))
+        limit = int(args.get("limit", 5))
+
+        if await self._use_remote_actuator():
+            payload = {
+                "urlPattern": url_pattern,
+                "includeSample": include_sample,
+                "limit": limit,
+            }
+            async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+                resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/inspect-api", json=payload)
+                resp.raise_for_status()
+                res = resp.json()
+        else:
+            sess = await self._get_local_session()
+            res = sess.inspect_captured_apis(
+                url_pattern=url_pattern,
+                include_sample=include_sample,
+                limit=limit,
+            )
+        return res, [], None
+
+    async def _tool_view_screenshot(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        quality = min(95, max(20, int(args.get("quality", 65))))
+        reason = str(args.get("reason") or "视觉分析当前页面").strip()
+        shot: str | None = None
+        current_url = ""
+
+        if await self._use_remote_actuator():
+            async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+                resp = await client.get(
+                    f"{self.actuator_url}/sessions/{self.session_id}/screenshot",
+                    params={"quality": quality},
+                )
+                if resp.is_success:
+                    data = resp.json()
+                    shot = data.get("screenshotBase64")
+                    current_url = str(data.get("url") or "")
+        else:
+            sess = await self._get_local_session()
+            if sess.is_started:
+                shot = await sess.capture_viewport_base64(quality=quality)
+                with suppress(RuntimeError):
+                    current_url = sess.current_page.url
+
+        if not shot and self._last_screenshot_b64:
+            shot = self._last_screenshot_b64
+        if not shot:
+            return {
+                "ok": False,
+                "error": "当前浏览器还没有可截取的页面，请先调用 actuator_recon_page 打开目标页面。",
+            }, [], None
+
+        self._last_screenshot_b64 = shot
+        return (
+            {
+                "ok": True,
+                "url": current_url,
+                "hasScreenshot": True,
+                "note": "已获取当前浏览器视口截图并附在上下文中；请结合截图识别登录墙、弹窗遮挡、验证码或布局。",
+            },
+            [],
+            {
+                "type": "_vision_attachment",
+                "imageBase64": shot,
+                "url": current_url,
+                "reason": reason,
+            },
+        )
 
     async def _tool_interact_and_recon(
         self,
         args: dict[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         action = str(args.get("actionType", "click"))
+        strategy = str(args.get("strategy", "css"))
         selector = str(args.get("selector", ""))
+        role_name = str(args.get("roleName", ""))
+        has_text = str(args.get("hasText", ""))
+        text = str(args.get("text", ""))
+        press_enter = bool(args.get("pressEnter", False))
         url = str(args.get("url", ""))
+        wait_ms = int(args.get("waitMs", 900))
+        frame_chain = list(args.get("frameChain") or [])
 
-        # Construct a temporary 1-node GFlow step to run on the live Actuator session!
-        step_node: dict[str, Any]
+        interaction_result: dict[str, Any]
+        if await self._use_remote_actuator():
+            interact_payload = {
+                "actionType": action,
+                "strategy": strategy,
+                "selector": selector,
+                "roleName": role_name,
+                "hasText": has_text,
+                "text": text,
+                "pressEnter": press_enter,
+                "url": url,
+                "waitMs": wait_ms,
+                "frameChain": frame_chain,
+            }
+            async with httpx.AsyncClient(timeout=35.0, trust_env=False) as client:
+                resp = await client.post(
+                    f"{self.actuator_url}/sessions/{self.session_id}/interact",
+                    json=interact_payload,
+                )
+                if resp.status_code == 404:
+                    # Graceful fallback if connected to an older actuator server without /interact
+                    step_node = self._legacy_interact_step_node(action, selector, url)
+                    mini_wf = {"version": "1.0", "id": "probe_wf", "name": "Probe", "nodes": [step_node], "edges": []}
+                    step_resp = await client.post(
+                        f"{self.actuator_url}/sessions/{self.session_id}/step",
+                        json={"workflow": mini_wf, "nodeId": "_probe"},
+                    )
+                    if not step_resp.is_success:
+                        interaction_result = {"ok": False, "actionType": action, "error": step_resp.text}
+                    else:
+                        step_data = step_resp.json()
+                        tr_err = (step_data.get("trace") or {}).get("error")
+                        interaction_result = {
+                            "ok": not bool(tr_err),
+                            "actionType": action,
+                            "currentUrl": step_data.get("pageUrl", ""),
+                            **({"error": tr_err} if tr_err else {}),
+                        }
+                elif not resp.is_success:
+                    try:
+                        detail = resp.json().get("detail")
+                    except Exception:
+                        detail = resp.text
+                    raise RuntimeError(str(detail or f"交互动作执行失败（HTTP {resp.status_code}）"))
+                else:
+                    interaction_result = resp.json()
+        else:
+            sess = await self._get_local_session()
+            interaction_result = await sess.interact_probe(
+                action_type=action,
+                strategy=strategy,
+                selector=selector,
+                role_name=role_name,
+                has_text=has_text,
+                text=text,
+                press_enter=press_enter,
+                url=url,
+                wait_ms=wait_ms,
+                frame_chain=frame_chain,
+            )
+
+        settle_ms = min(max(wait_ms, 200), 3000) if interaction_result.get("ok", True) else 0
+        summary, patches, ui_evt = await self._tool_recon_page({"settleMs": settle_ms})
+        summary["interactionResult"] = interaction_result
+        summary["ok"] = bool(interaction_result.get("ok", True))
+        if not summary["ok"]:
+            summary["error"] = interaction_result.get("error") or "交互动作执行失败。"
+        return summary, patches, ui_evt
+
+    @staticmethod
+    def _legacy_interact_step_node(action: str, selector: str, url: str) -> dict[str, Any]:
         if action == "goto":
-            step_node = {
+            return {
                 "id": "_probe",
                 "slug": "probe",
                 "type": "page.navigate",
@@ -955,8 +1400,8 @@ class ActuatorToolkit:
                 "position": {"x": 0, "y": 0},
                 "config": {"action": "goto", "url": url, "waitUntil": "domcontentloaded"},
             }
-        elif action == "goBack":
-            step_node = {
+        if action == "goBack":
+            return {
                 "id": "_probe",
                 "slug": "probe",
                 "type": "page.navigate",
@@ -964,8 +1409,8 @@ class ActuatorToolkit:
                 "position": {"x": 0, "y": 0},
                 "config": {"action": "goBack", "waitUntil": "domcontentloaded"},
             }
-        elif action == "scrollBottom":
-            step_node = {
+        if action == "scrollBottom":
+            return {
                 "id": "_probe",
                 "slug": "probe",
                 "type": "interact.scroll_mouse",
@@ -973,8 +1418,8 @@ class ActuatorToolkit:
                 "position": {"x": 0, "y": 0},
                 "config": {"action": "scrollToBottomUntilIdle", "maxScrolls": 3, "scrollPauseMs": 700},
             }
-        elif action == "removeOverlay":
-            step_node = {
+        if action == "removeOverlay":
+            return {
                 "id": "_probe",
                 "slug": "probe",
                 "type": "interact.dom_patch",
@@ -982,28 +1427,14 @@ class ActuatorToolkit:
                 "position": {"x": 0, "y": 0},
                 "config": {"action": "removeElements", "locator": {"strategy": "css", "selector": selector, "nth": "all"}},
             }
-        else:
-            step_node = {
-                "id": "_probe",
-                "slug": "probe",
-                "type": "interact.click",
-                "label": "探测点击",
-                "position": {"x": 0, "y": 0},
-                "config": {"locator": {"strategy": "css", "selector": selector, "nth": "first"}, "awaitNavigation": True},
-            }
-
-        mini_wf = {"version": "1.0", "id": "probe_wf", "name": "Probe", "nodes": [step_node], "edges": []}
-        if await self._use_remote_actuator():
-            async with httpx.AsyncClient(timeout=35.0, trust_env=False) as client:
-                await client.post(
-                    f"{self.actuator_url}/sessions/{self.session_id}/step",
-                    json={"workflow": mini_wf, "nodeId": "_probe"},
-                )
-        else:
-            sess = await self._get_local_session()
-            await ActuatorRunner(headless=True).run_single_step(mini_wf, "_probe", sess)
-
-        return await self._tool_recon_page({"settleMs": 900})
+        return {
+            "id": "_probe",
+            "slug": "probe",
+            "type": "interact.click",
+            "label": "探测点击",
+            "position": {"x": 0, "y": 0},
+            "config": {"locator": {"strategy": "css", "selector": selector, "nth": "first"}, "awaitNavigation": True},
+        }
 
     async def _tool_test_locator(
         self,
@@ -1333,6 +1764,8 @@ class ActuatorToolkit:
                 for t in traces[:60]
             ],
         }
+        if error:
+            compact_report["workflowTopology"] = self.graph.topology_summary()
         # Ensure JSON-serializable compactness
         compact_report = json.loads(json.dumps(compact_report, ensure_ascii=False, default=str))
         # The workbench needs complete records and trace details. Keep them out of the model's tool result.

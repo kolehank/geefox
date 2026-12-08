@@ -859,10 +859,10 @@ export function ScheduleEditorModal({
               onChange={setRuntimeId}
             >
               <StudioSelect.Option value="">
-                {t("跟随默认")}{activeRuntime ? ` · ${activeRuntime.name}` : ""}
+                {t("跟随默认")}{activeRuntime ? ` · ${translateRuntimeMessage(activeRuntime.name)}` : ""}
               </StudioSelect.Option>
               {runtimes.map((rt) => (
-                <StudioSelect.Option key={rt.id} value={rt.id}>{rt.name}</StudioSelect.Option>
+                <StudioSelect.Option key={rt.id} value={rt.id}>{translateRuntimeMessage(rt.name)}</StudioSelect.Option>
               ))}
             </StudioSelect>
           </div>

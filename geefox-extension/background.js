@@ -1,0 +1,956 @@
+const STORAGE_KEY = "geefox_bridge_pairing_v1";
+const DEBUGGER_PROTOCOL_VERSION = "1.3";
+const HEARTBEAT_INTERVAL_MS = 18000;
+const RECONNECT_ALARM = "geefox-extension-reconnect";
+
+let ws = null;
+let connectingPromise = null;
+let connectingSocket = null;
+let heartbeatTimer = null;
+let reconnectTimer = null;
+let cachedPairing = null;
+let pendingWakeToken = null;
+let authorizedTabId = null;
+
+// tabId -> { tabId, targetId, ownedByGeeFox, attached }
+const managedTabs = new Map();
+const pendingPopupTabIds = new Set();
+
+function msg(key, subs, fallback = "") {
+  try {
+    const value = chrome.i18n?.getMessage?.(key, subs);
+    if (value) return value;
+  } catch {
+    /* ignore */
+  }
+  return fallback || key;
+}
+
+function detectBrowserMeta() {
+  const ua = self.navigator?.userAgent || "";
+  const edgeMatch = ua.match(/Edg\/([0-9.]+)/);
+  const chromeMatch = ua.match(/Chrome\/([0-9.]+)/);
+  if (edgeMatch) {
+    return {
+      browserName: "edge",
+      product: `Edg/${edgeMatch[1]}`,
+      userAgent: ua,
+    };
+  }
+  if (chromeMatch) {
+    return {
+      browserName: "chrome",
+      product: `Chrome/${chromeMatch[1]}`,
+      userAgent: ua,
+    };
+  }
+  return {
+    browserName: "chromium",
+    product: "Chrome/136.0.0.0",
+    userAgent: ua || "Mozilla/5.0 Chrome/136.0.0.0",
+  };
+}
+
+async function loadPairing() {
+  if (cachedPairing && cachedPairing.port && cachedPairing.pairToken) {
+    return cachedPairing;
+  }
+  const stored = await chrome.storage.local.get(STORAGE_KEY);
+  const data = stored?.[STORAGE_KEY];
+  if (data && Number(data.port) > 0 && typeof data.pairToken === "string" && data.pairToken) {
+    cachedPairing = {
+      port: Number(data.port),
+      pairToken: data.pairToken,
+      runtimeId: String(data.runtimeId || "rt_extension_bridge"),
+    };
+    return cachedPairing;
+  }
+  return null;
+}
+
+async function savePairing(pairing) {
+  cachedPairing = {
+    port: Number(pairing.port),
+    pairToken: String(pairing.pairToken),
+    runtimeId: String(pairing.runtimeId || "rt_extension_bridge"),
+  };
+  await chrome.storage.local.set({ [STORAGE_KEY]: cachedPairing });
+}
+
+function sendWsMessage(payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify(payload));
+  return true;
+}
+
+async function updateBadge() {
+  try {
+    if (managedTabs.size > 0) {
+      await chrome.action.setBadgeText({ text: String(managedTabs.size) });
+      await chrome.action.setBadgeBackgroundColor({ color: "#2459e8" });
+    } else if (ws && ws.readyState === WebSocket.OPEN) {
+      await chrome.action.setBadgeText({ text: "ON" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#22724f" });
+    } else {
+      await chrome.action.setBadgeText({ text: "" });
+    }
+  } catch {
+    /* ignore badge errors */
+  }
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer !== null) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    sendWsMessage({ type: "ping", ts: Date.now() });
+  }, HEARTBEAT_INTERVAL_MS);
+}
+
+function scheduleReconnect(delayMs = 3000) {
+  if (reconnectTimer !== null) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void ensureWebSocketConnected(false);
+  }, delayMs);
+}
+
+function disconnectWebSocket(clearPairing = false) {
+  stopHeartbeat();
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  connectingPromise = null;
+  if (connectingSocket) {
+    try {
+      connectingSocket.onopen = null;
+      connectingSocket.onmessage = null;
+      connectingSocket.onerror = null;
+      connectingSocket.onclose = null;
+      connectingSocket.close();
+    } catch {
+      /* ignore */
+    }
+    connectingSocket = null;
+  }
+  if (ws) {
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+    ws = null;
+  }
+  if (clearPairing) {
+    cachedPairing = null;
+    void chrome.storage.local.remove(STORAGE_KEY);
+  }
+  void updateBadge();
+}
+
+async function detachAllManagedTabs({ closeOwned = false } = {}) {
+  const entries = Array.from(managedTabs.values());
+  managedTabs.clear();
+  for (const entry of entries) {
+    try {
+      if (entry.attached) {
+        await chrome.debugger.detach({ tabId: entry.tabId });
+      }
+    } catch {
+      /* already detached */
+    }
+    if (closeOwned && entry.ownedByGeeFox) {
+      try {
+        await chrome.tabs.remove(entry.tabId);
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+  await updateBadge();
+}
+
+function targetIdForTab(tabId) {
+  return `geefox_tab_${tabId}`;
+}
+
+async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", title = "", windowId = 1 }) {
+  const existing = managedTabs.get(tabId);
+  if (existing && existing.attached) {
+    return {
+      tabId,
+      targetId: existing.targetId,
+      url,
+      title,
+      windowId,
+      ownedByGeeFox: existing.ownedByGeeFox,
+    };
+  }
+  try {
+    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  } catch (err) {
+    const msg = err?.message || String(err);
+    if (msg.includes("Another debugger")) {
+      throw new Error("目标标签页已打开开发者工具，无法附加 GeeFox 控制。请先关闭该标签页的 F12 调试器。");
+    }
+    throw new Error(`无法附加调试器至标签页 #${tabId}: ${msg}`);
+  }
+  let targetId = targetIdForTab(tabId);
+  try {
+    const ti = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});
+    if (ti?.targetInfo?.targetId) {
+      targetId = String(ti.targetInfo.targetId);
+    }
+  } catch {
+    try {
+      const ft = await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree", {});
+      if (ft?.frameTree?.frame?.id) {
+        targetId = String(ft.frameTree.frame.id);
+      }
+    } catch {
+      /* keep fallback targetId */
+    }
+  }
+  managedTabs.set(tabId, {
+    tabId,
+    targetId,
+    ownedByGeeFox: Boolean(ownedByGeeFox),
+    attached: true,
+  });
+  await updateBadge();
+  let tabInfo = null;
+  try {
+    tabInfo = await chrome.tabs.get(tabId);
+  } catch {
+    tabInfo = null;
+  }
+  return {
+    tabId,
+    targetId,
+    url: tabInfo?.url || url || "about:blank",
+    title: tabInfo?.title || title || "",
+    windowId: tabInfo?.windowId ?? windowId,
+    ownedByGeeFox: Boolean(ownedByGeeFox),
+  };
+}
+
+function normalizeSameSiteFromChrome(raw) {
+  if (raw === "no_restriction") return "None";
+  if (raw === "lax") return "Lax";
+  if (raw === "strict") return "Strict";
+  return undefined;
+}
+
+function normalizeSameSiteToChrome(raw) {
+  if (raw === "None") return "no_restriction";
+  if (raw === "Strict") return "strict";
+  if (raw === "Lax") return "lax";
+  return "unspecified";
+}
+
+async function handleBridgeRpc(method, params) {
+  switch (method) {
+    case "get_browser_info": {
+      return {
+        protocolVersion: DEBUGGER_PROTOCOL_VERSION,
+        ...detectBrowserMeta(),
+        extensionVersion: chrome.runtime.getManifest().version,
+        authorizedTabId,
+      };
+    }
+
+    case "create_tab": {
+      const targetUrl = typeof params?.url === "string" && params.url ? params.url : "about:blank";
+      const active = Boolean(params?.active);
+      const reuseAuthorized = Boolean(params?.reuseAuthorized);
+
+      if (reuseAuthorized && authorizedTabId !== null) {
+        try {
+          const authTab = await chrome.tabs.get(authorizedTabId);
+          if (authTab && typeof authTab.id === "number") {
+            const attached = await attachManagedTab(authTab.id, {
+              ownedByGeeFox: false,
+              url: authTab.url || "about:blank",
+              title: authTab.title || "",
+              windowId: authTab.windowId || 1,
+            });
+            if (targetUrl && targetUrl !== "about:blank" && authTab.url !== targetUrl) {
+              await chrome.tabs.update(authTab.id, { url: targetUrl });
+            }
+            return attached;
+          }
+        } catch {
+          authorizedTabId = null;
+        }
+      }
+
+      let tab = null;
+      let lastTabErr = null;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          tab = await chrome.tabs.create({ url: targetUrl, active });
+        } catch (err) {
+          lastTabErr = err;
+          try {
+            const win = await chrome.windows.create({ url: targetUrl, focused: active });
+            tab = win?.tabs?.[0] || null;
+          } catch (winErr) {
+            lastTabErr = winErr || err;
+          }
+        }
+        if (tab && typeof tab.id === "number") {
+          break;
+        }
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      if (!tab || typeof tab.id !== "number") {
+        throw new Error(lastTabErr?.message || msg("errCreateTabFailed", undefined, "浏览器未成功创建受控标签页。"));
+      }
+      return await attachManagedTab(tab.id, {
+        ownedByGeeFox: true,
+        url: tab.url || targetUrl,
+        title: tab.title || "",
+        windowId: tab.windowId || 1,
+      });
+    }
+
+    case "close_tab": {
+      const tabId = Number(params?.tabId);
+      const entry = managedTabs.get(tabId);
+      managedTabs.delete(tabId);
+      if (entry?.attached) {
+        try {
+          await chrome.debugger.detach({ tabId });
+        } catch {
+          /* ignore */
+        }
+      }
+      const shouldRemove = entry ? entry.ownedByGeeFox : Boolean(params?.forceRemove);
+      if (shouldRemove) {
+        try {
+          const allTabs = await chrome.tabs.query({});
+          if (allTabs.length > 1) {
+            await chrome.tabs.remove(tabId);
+          } else {
+            await chrome.tabs.update(tabId, { url: "about:blank" });
+          }
+        } catch {
+          /* already removed */
+        }
+      }
+      await updateBadge();
+      return { success: true };
+    }
+
+    case "cdp_send": {
+      const tabId = Number(params?.tabId);
+      if (!managedTabs.has(tabId)) {
+        throw new Error(
+          msg(
+            "errTabNotManaged",
+            [String(tabId), String(params?.method || "")],
+            `标签页 #${tabId} 不在 GeeFox 受控白名单内，拒绝执行命令 ${params?.method}。`,
+          ),
+        );
+      }
+      const cdpMethod = String(params?.method || "");
+      const cdpParams = params?.params || {};
+      const childSessionId = params?.childSessionId ? String(params.childSessionId) : null;
+      const target = childSessionId ? { tabId, sessionId: childSessionId } : { tabId };
+
+      try {
+        const res = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams);
+        return res || {};
+      } catch (err) {
+        const msg = err?.message || String(err);
+        if (cdpMethod === "Runtime.runIfWaitingForDebugger" && msg.includes("Not waiting")) {
+          return {};
+        }
+        if (cdpMethod === "Target.setAutoAttach" && msg.includes("waitForDebuggerOnStart")) {
+          const fallback = { ...cdpParams, waitForDebuggerOnStart: false };
+          return (await chrome.debugger.sendCommand(target, cdpMethod, fallback)) || {};
+        }
+        throw new Error(msg);
+      }
+    }
+
+    case "get_window_for_tab": {
+      const tabId = Number(params?.tabId);
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        const win = await chrome.windows.get(tab.windowId);
+        return {
+          windowId: win.id || 1,
+          bounds: {
+            left: win.left ?? 0,
+            top: win.top ?? 0,
+            width: win.width ?? 1280,
+            height: win.height ?? 800,
+            windowState: win.state || "normal",
+          },
+        };
+      } catch {
+        return {
+          windowId: 1,
+          bounds: { left: 0, top: 0, width: 1280, height: 800, windowState: "normal" },
+        };
+      }
+    }
+
+    case "set_window_bounds": {
+      const windowId = Number(params?.windowId);
+      const bounds = params?.bounds || {};
+      const updateInfo = {};
+      if (typeof bounds.left === "number") updateInfo.left = Math.round(bounds.left);
+      if (typeof bounds.top === "number") updateInfo.top = Math.round(bounds.top);
+      if (typeof bounds.width === "number") updateInfo.width = Math.round(bounds.width);
+      if (typeof bounds.height === "number") updateInfo.height = Math.round(bounds.height);
+      if (typeof bounds.windowState === "string") updateInfo.state = bounds.windowState;
+      if (Object.keys(updateInfo).length > 0 && windowId > 0) {
+        try {
+          await chrome.windows.update(windowId, updateInfo);
+        } catch {
+          /* ignore */
+        }
+      }
+      return {};
+    }
+
+    case "get_cookies": {
+      const all = await chrome.cookies.getAll({});
+      const cookies = all.map((c) => {
+        const mapped = {
+          name: c.name,
+          value: c.value,
+          domain: c.domain,
+          path: c.path,
+          expires: c.session || typeof c.expirationDate !== "number" ? -1 : c.expirationDate,
+          size: c.name.length + c.value.length,
+          httpOnly: Boolean(c.httpOnly),
+          secure: Boolean(c.secure),
+          session: Boolean(c.session),
+          priority: "Medium",
+        };
+        const ss = normalizeSameSiteFromChrome(c.sameSite);
+        if (ss) mapped.sameSite = ss;
+        return mapped;
+      });
+      return { cookies };
+    }
+
+    case "set_cookies": {
+      const items = Array.isArray(params?.cookies) ? params.cookies : [];
+      for (const item of items) {
+        if (!item?.name) continue;
+        const domain = String(item.domain || "").replace(/^\./, "");
+        const scheme = item.secure ? "https" : "http";
+        const cookieUrl = item.url || (domain ? `${scheme}://${domain}${item.path || "/"}` : "");
+        if (!cookieUrl) continue;
+        const details = {
+          url: cookieUrl,
+          name: String(item.name),
+          value: String(item.value ?? ""),
+          path: item.path || "/",
+          secure: Boolean(item.secure),
+          httpOnly: Boolean(item.httpOnly),
+          sameSite: normalizeSameSiteToChrome(item.sameSite),
+        };
+        if (item.domain && String(item.domain).startsWith(".")) {
+          details.domain = String(item.domain);
+        }
+        if (typeof item.expires === "number" && item.expires > 0) {
+          details.expirationDate = item.expires;
+        }
+        try {
+          await chrome.cookies.set(details);
+        } catch {
+          /* skip invalid cookie */
+        }
+      }
+      return {};
+    }
+
+    case "clear_cookies": {
+      const all = await chrome.cookies.getAll({});
+      for (const c of all) {
+        const scheme = c.secure ? "https" : "http";
+        const host = String(c.domain || "").replace(/^\./, "");
+        if (!host) continue;
+        try {
+          await chrome.cookies.remove({
+            url: `${scheme}://${host}${c.path || "/"}`,
+            name: c.name,
+            storeId: c.storeId,
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      return {};
+    }
+
+    case "disconnect_all": {
+      await detachAllManagedTabs({ closeOwned: Boolean(params?.closeOwned) });
+      return { ok: true };
+    }
+
+    default:
+      throw new Error(msg("errUnknownBridgeCommand", [String(method || "")], `未知的扩展桥接指令: ${method}`));
+  }
+}
+
+async function ensureWebSocketConnected(forceReconnect = false) {
+  if (forceReconnect) {
+    disconnectWebSocket(false);
+  }
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    return true;
+  }
+  if (connectingPromise) {
+    return await connectingPromise;
+  }
+
+  const runConnect = (async () => {
+    await Promise.resolve();
+    const pairing = await loadPairing();
+    if (!pairing) {
+      await updateBadge();
+      if (connectingPromise === runConnect) {
+        connectingPromise = null;
+      }
+      return false;
+    }
+
+    return await new Promise((resolve) => {
+      const wsUrl = `ws://127.0.0.1:${pairing.port}/desktop/ws/extension?token=${encodeURIComponent(pairing.pairToken)}`;
+      let settled = false;
+      let socket = null;
+      const finish = (ok) => {
+        if (!settled) {
+          settled = true;
+          if (connectingSocket === socket) {
+            connectingSocket = null;
+          }
+          if (connectingPromise === runConnect) {
+            connectingPromise = null;
+          }
+          resolve(ok);
+        }
+      };
+
+      try {
+        socket = new WebSocket(wsUrl);
+        connectingSocket = socket;
+      } catch {
+        finish(false);
+        return;
+      }
+
+      const timeout = setTimeout(() => {
+        if (!settled) {
+          try {
+            socket.close();
+          } catch {
+            /* ignore */
+          }
+          finish(false);
+        }
+      }, 5000);
+
+      socket.onopen = () => {
+        clearTimeout(timeout);
+        if (connectingPromise !== runConnect) {
+          try {
+            socket.close();
+          } catch {
+            /* ignore */
+          }
+          finish(false);
+          return;
+        }
+        if (ws && ws !== socket) {
+          try {
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            ws.close();
+          } catch {
+            /* ignore */
+          }
+        }
+        ws = socket;
+        const meta = detectBrowserMeta();
+        const wakeToken = pendingWakeToken;
+        pendingWakeToken = null;
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({
+            type: "hello",
+            ...meta,
+            instanceId: `${chrome.runtime.id}:${meta.browserName}`,
+            extensionVersion: chrome.runtime.getManifest().version,
+            runtimeId: pairing.runtimeId || "rt_extension_bridge",
+            wakeToken,
+            authorizedTabId,
+            managedTabCount: managedTabs.size,
+          }));
+        }
+        startHeartbeat();
+        void updateBadge();
+        finish(true);
+      };
+
+      socket.onmessage = async (event) => {
+        if (ws !== socket) return;
+        let msg = null;
+        try {
+          msg = JSON.parse(String(event.data || ""));
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "pong") return;
+        if (msg.type === "rpc_request") {
+          const rpcId = msg.id;
+          const replyOnSocket = (payload) => {
+            if (ws === socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify(payload));
+            }
+          };
+          try {
+            const result = await handleBridgeRpc(msg.method, msg.params || {});
+            replyOnSocket({ type: "rpc_response", id: rpcId, result });
+          } catch (err) {
+            replyOnSocket({
+              type: "rpc_response",
+              id: rpcId,
+              error: err?.message || String(err),
+            });
+          }
+        }
+      };
+
+      socket.onerror = () => {
+        /* onclose will run cleanly */
+      };
+
+      socket.onclose = () => {
+        clearTimeout(timeout);
+        if (ws === socket) {
+          ws = null;
+          stopHeartbeat();
+          void detachAllManagedTabs({ closeOwned: false });
+          void updateBadge();
+          scheduleReconnect(3000);
+        }
+        finish(false);
+      };
+    });
+  })();
+
+  connectingPromise = runConnect;
+  return await runConnect;
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (!source || typeof source.tabId !== "number") return;
+  if (!managedTabs.has(source.tabId)) return;
+  sendWsMessage({
+    type: "cdp_event",
+    tabId: source.tabId,
+    childSessionId: source.sessionId || null,
+    method,
+    params: params || {},
+  });
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tabId = source?.tabId;
+  if (typeof tabId !== "number") return;
+  const existed = managedTabs.delete(tabId);
+  if (existed) {
+    sendWsMessage({
+      type: "tab_detached",
+      tabId,
+      reason: reason || "detached",
+    });
+    void updateBadge();
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (authorizedTabId === tabId) {
+    authorizedTabId = null;
+  }
+  const existed = managedTabs.delete(tabId);
+  if (existed) {
+    sendWsMessage({
+      type: "tab_detached",
+      tabId,
+      reason: "tab_closed",
+    });
+    void updateBadge();
+  }
+});
+
+async function maybeAttachPopupTab(tabId, sourceTabId, url = "about:blank") {
+  if (!managedTabs.has(sourceTabId) || managedTabs.has(tabId) || pendingPopupTabIds.has(tabId)) {
+    return;
+  }
+  pendingPopupTabIds.add(tabId);
+  try {
+    const info = await attachManagedTab(tabId, {
+      ownedByGeeFox: true,
+      url,
+      title: "",
+      windowId: 1,
+    });
+    sendWsMessage({
+      type: "popup_attached",
+      tabId,
+      targetId: info.targetId,
+      openerTabId: sourceTabId,
+      openerTargetId: managedTabs.get(sourceTabId)?.targetId || targetIdForTab(sourceTabId),
+      url: info.url,
+      title: info.title,
+    });
+  } catch {
+    /* ignore popup race */
+  } finally {
+    pendingPopupTabIds.delete(tabId);
+  }
+}
+
+chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
+  if (typeof details?.tabId === "number" && typeof details?.sourceTabId === "number") {
+    void maybeAttachPopupTab(details.tabId, details.sourceTabId, details.url || "about:blank");
+  }
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (typeof tab?.id === "number" && typeof tab?.openerTabId === "number") {
+    void maybeAttachPopupTab(tab.id, tab.openerTabId, tab.pendingUrl || tab.url || "about:blank");
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const type = message?.type;
+
+  if (type === "geefox.wake_pair") {
+    (async () => {
+      try {
+        const nextPort = Number(message.port);
+        const nextToken = String(message.pairToken || "");
+        const nextRuntimeId = String(message.runtimeId || "rt_extension_bridge");
+        const prevPairing = await loadPairing();
+        const samePairing = Boolean(
+          prevPairing
+          && prevPairing.port === nextPort
+          && prevPairing.pairToken === nextToken
+          && prevPairing.runtimeId === nextRuntimeId
+        );
+        if (!samePairing) {
+          await savePairing({
+            port: nextPort,
+            pairToken: nextToken,
+            runtimeId: nextRuntimeId,
+          });
+        }
+        pendingWakeToken = message.wakeToken || null;
+        let ok = false;
+        if (samePairing && ws && ws.readyState === WebSocket.OPEN) {
+          const meta = detectBrowserMeta();
+          const wakeToken = pendingWakeToken;
+          pendingWakeToken = null;
+          sendWsMessage({
+            type: "hello",
+            ...meta,
+            instanceId: `${chrome.runtime.id}:${meta.browserName}`,
+            extensionVersion: chrome.runtime.getManifest().version,
+            runtimeId: nextRuntimeId,
+            wakeToken,
+            authorizedTabId,
+            managedTabCount: managedTabs.size,
+          });
+          ok = true;
+        } else {
+          ok = await ensureWebSocketConnected(!samePairing);
+        }
+        if (!ok) {
+          sendResponse({ ok: false, error: msg("errWsConnectFailed", undefined, "未能连接桌面端 WebSocket") });
+          return;
+        }
+        const wakeTabId = sender?.tab?.id;
+        let shouldCloseWakeTab = false;
+        if (typeof wakeTabId === "number") {
+          try {
+            const allTabs = await chrome.tabs.query({});
+            shouldCloseWakeTab = allTabs.length > 1;
+          } catch {
+            shouldCloseWakeTab = false;
+          }
+        }
+        sendResponse({ ok: true, autoClose: shouldCloseWakeTab });
+        if (typeof wakeTabId === "number" && shouldCloseWakeTab) {
+          setTimeout(async () => {
+            try {
+              const currentTabs = await chrome.tabs.query({});
+              if (currentTabs.length > 1) {
+                await chrome.tabs.remove(wakeTabId);
+              }
+            } catch {
+              /* ignore */
+            }
+          }, 450);
+        }
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (type === "popup.get_state") {
+    (async () => {
+      try {
+        const pairing = await loadPairing();
+        let [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!activeTab) {
+          [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        }
+        let authTabTitle = null;
+        if (authorizedTabId !== null) {
+          try {
+            const authTab = await chrome.tabs.get(authorizedTabId);
+            authTabTitle = authTab?.title || authTab?.url || `#${authorizedTabId}`;
+          } catch {
+            authorizedTabId = null;
+          }
+        }
+        sendResponse({
+          paired: Boolean(pairing),
+          connected: Boolean(ws && ws.readyState === WebSocket.OPEN),
+          port: pairing?.port || null,
+          browserName: detectBrowserMeta().browserName,
+          managedTabCount: managedTabs.size,
+          authorizedTabId,
+          authorizedTabTitle: authTabTitle,
+          currentTabId: typeof activeTab?.id === "number" ? activeTab.id : null,
+          currentTabUrl: activeTab?.url || "",
+          currentTabTitle: activeTab?.title || "",
+        });
+      } catch (err) {
+        sendResponse({
+          paired: false,
+          connected: false,
+          port: null,
+          browserName: detectBrowserMeta().browserName,
+          managedTabCount: managedTabs.size,
+          authorizedTabId: null,
+          authorizedTabTitle: null,
+          currentTabId: null,
+          currentTabUrl: "",
+          currentTabTitle: "",
+          error: err?.message || String(err),
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (type === "popup.toggle_authorize_current_tab") {
+    (async () => {
+      try {
+        let [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!activeTab) {
+          [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        }
+        const tid = activeTab?.id;
+        if (typeof tid !== "number") {
+          sendResponse({ ok: false });
+          return;
+        }
+        if (authorizedTabId === tid) {
+          authorizedTabId = null;
+        } else {
+          authorizedTabId = tid;
+        }
+        sendWsMessage({
+          type: "authorized_tab_changed",
+          authorizedTabId,
+        });
+        sendResponse({ ok: true, authorizedTabId });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (type === "popup.stop_control") {
+    (async () => {
+      try {
+        await detachAllManagedTabs({ closeOwned: false });
+        sendWsMessage({ type: "user_stopped_control" });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (type === "popup.reconnect") {
+    (async () => {
+      try {
+        const ok = await ensureWebSocketConnected(true);
+        sendResponse({ ok });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  return false;
+});
+
+async function setupAlarms() {
+  try {
+    await chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 1 });
+  } catch {
+    /* ignore */
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm?.name === RECONNECT_ALARM) {
+    void ensureWebSocketConnected(false);
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void setupAlarms();
+  void ensureWebSocketConnected(false);
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void setupAlarms();
+  void ensureWebSocketConnected(false);
+});
+
+void setupAlarms();
+void ensureWebSocketConnected(false);

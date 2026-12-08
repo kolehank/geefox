@@ -2,6 +2,7 @@ import { Globe } from "lucide-react";
 import chrome from "./assets/browsers/chrome.png";
 import edge from "./assets/browsers/edge.png";
 import cloakbrowser from "./assets/browsers/cloakbrowser.png";
+import geefoxLogo from "./assets/preboot-logo.png";
 
 const artwork: Record<string, string> = {
   chrome,
@@ -10,6 +11,8 @@ const artwork: Record<string, string> = {
   "local-edge": edge,
   cloak: cloakbrowser,
   cloakbrowser,
+  geefox: geefoxLogo,
+  "extension-bridge": geefoxLogo,
 };
 
 export function BrowserLogo({ kind, size = 42 }: { kind: string; size?: number }) {

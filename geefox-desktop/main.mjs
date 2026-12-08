@@ -432,6 +432,12 @@ function buildCleanPythonEnv(pythonBin, extraEnv = {}) {
   const env = { ...process.env };
   delete env.PYTHONHOME;
   delete env.VIRTUAL_ENV;
+  delete env.CHROME_CRASHPAD_PIPE_NAME;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith("ELECTRON_")) {
+      delete env[key];
+    }
+  }
   if (isBundledPython(pythonBin)) {
     env.PYTHONNOUSERSITE = "1";
   }
@@ -1585,6 +1591,16 @@ function setupWindowIpc() {
     } catch (error) {
       return { error: error.message };
     }
+  });
+  ipcMain.handle("geefox:open-extension-folder", async (event) => {
+    if (!isDesktopMainFrame(event)) return { error: mt("cannotRevealFile") };
+    const extDir = path.join(resourcesRoot, app.isPackaged ? "extension" : "geefox-extension");
+    if (!fs.existsSync(extDir)) {
+      return { error: mt("cannotRevealFile") };
+    }
+    const errText = await shell.openPath(extDir);
+    if (errText) return { error: errText };
+    return { ok: true, path: extDir };
   });
 }
 

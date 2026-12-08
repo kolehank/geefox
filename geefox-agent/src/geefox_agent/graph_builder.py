@@ -14,7 +14,7 @@ from typing import Any
 from geefox_actuator.engine.compiler import compile_workflow
 from geefox_actuator.engine.nodes.control_nodes import canonical_loop_mode
 from geefox_actuator.engine.resolver import iter_binding_references
-from geefox_actuator.models.ir import GFlowEdge, GFlowNode, GFlowWorkflow, Position
+from geefox_actuator.models.ir import GFlowEdge, GFlowNode, GFlowWorkflow, Position, RuntimePolicy
 from geefox_actuator.protocol import get_node_spec_map
 
 _BRANCH_HANDLES = {"catch", "if_true", "else"}
@@ -31,6 +31,21 @@ class ConnectionScopeError(ValueError):
     def __init__(self, issue: dict[str, Any]) -> None:
         self.issue = issue
         super().__init__(issue["message"])
+
+
+class BatchUpsertError(ValueError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        failed_index: int | None = None,
+        failed_node_id: str | None = None,
+        scope_issues: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.failed_index = failed_index
+        self.failed_node_id = failed_node_id
+        self.scope_issues = list(scope_issues or [])
+        super().__init__(message)
 
 
 def _sanitize_slug(raw: str, fallback: str) -> str:
@@ -216,6 +231,7 @@ class CanvasGraphBuilder:
         parent_id: str | None = None,
         connect_from_id: str | None = None,
         connect_from_handle: str = "out",
+        policy: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         if node_type not in self._spec_map:
             raise ValueError(
@@ -304,6 +320,12 @@ class CanvasGraphBuilder:
             existing.type = node_type
             existing.packageDigest = spec.get("digest")
             existing.label = label or existing.label or spec["label"]
+            if policy is not None:
+                if not isinstance(policy, dict):
+                    raise ValueError(f"Node '{node_id}': policy must be an object.")
+                if policy:
+                    merged_policy = {**existing.policy.model_dump(), **policy}
+                    existing.policy = RuntimePolicy.model_validate(merged_policy)
             if previous_parent != next_parent:
                 existing.position = self._compute_next_position(next_parent, connect_from_id, connect_from_handle)
                 existing.parentId = next_parent
@@ -327,6 +349,10 @@ class CanvasGraphBuilder:
                 clean_slug = f"{base_slug}_{suffix}"
                 suffix += 1
 
+            if policy is not None and not isinstance(policy, dict):
+                raise ValueError(f"Node '{node_id}': policy must be an object.")
+            validated_policy = RuntimePolicy.model_validate(policy) if policy else RuntimePolicy()
+
             pos = self._compute_next_position(parent_id=next_parent, connect_from_id=connect_from_id, handle=handle)
             is_container = bool(spec.get("isContainer"))
             target_node = GFlowNode(
@@ -340,6 +366,7 @@ class CanvasGraphBuilder:
                 width=520.0 if is_container else None,
                 height=260.0 if is_container else None,
                 config=merged_cfg,
+                policy=validated_policy,
             )
             self.workflow.nodes.append(target_node)
             patches.append({"op": "add_node", "node": target_node.model_dump()})
@@ -461,3 +488,124 @@ class CanvasGraphBuilder:
 
     def snapshot_dict(self) -> dict[str, Any]:
         return self.workflow.model_dump()
+
+    def upsert_nodes(self, node_specs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Atomically apply a list of node upserts, emitting a single trailing auto_layout patch."""
+        if not isinstance(node_specs, list) or not node_specs:
+            raise BatchUpsertError("nodes 必须是非空数组。", failed_index=0, failed_node_id=None)
+        if len(node_specs) > 20:
+            raise BatchUpsertError("单次批量写入最多支持 20 个节点。", failed_index=20, failed_node_id=None)
+
+        checkpoint = self.workflow.model_copy(deep=True)
+        applied_nodes: list[dict[str, Any]] = []
+        all_patches: list[dict[str, Any]] = []
+
+        try:
+            for idx, item in enumerate(node_specs):
+                if not isinstance(item, dict):
+                    raise BatchUpsertError(
+                        f"第 {idx} 项节点定义必须是对象。",
+                        failed_index=idx,
+                        failed_node_id=None,
+                    )
+                node_id = str(item.get("id") or "").strip()
+                node_type = str(item.get("type") or "").strip()
+                if not node_id or not node_type:
+                    raise BatchUpsertError(
+                        f"第 {idx} 项缺少必需字段 id 或 type。",
+                        failed_index=idx,
+                        failed_node_id=node_id or None,
+                    )
+                try:
+                    node_dict, patches = self.upsert_node(
+                        node_id=node_id,
+                        node_type=node_type,
+                        label=str(item.get("label", "")),
+                        slug=str(item.get("slug") or node_id),
+                        config=dict(item.get("config") or {}),
+                        parent_id=item.get("parentId"),
+                        connect_from_id=item.get("connectFromId"),
+                        connect_from_handle=str(item.get("connectFromHandle", "out")),
+                        policy=item.get("policy"),
+                    )
+                except ConnectionScopeError as exc:
+                    raise BatchUpsertError(
+                        str(exc),
+                        failed_index=idx,
+                        failed_node_id=node_id,
+                        scope_issues=[exc.issue],
+                    ) from exc
+                except ValueError as exc:
+                    raise BatchUpsertError(
+                        str(exc),
+                        failed_index=idx,
+                        failed_node_id=node_id,
+                    ) from exc
+
+                applied_nodes.append(node_dict)
+                all_patches.extend(p for p in patches if p.get("op") != "auto_layout")
+
+            issues = self.scope_issues()
+            if issues:
+                first_id = issues[0].get("nodeId")
+                failed_idx = next(
+                    (i for i, item in enumerate(node_specs) if str(item.get("id") or "").strip() == first_id),
+                    None,
+                )
+                raise BatchUpsertError(
+                    issues[0]["message"],
+                    failed_index=failed_idx,
+                    failed_node_id=first_id,
+                    scope_issues=issues,
+                )
+        except Exception:
+            self.workflow = checkpoint
+            raise
+
+        compiled = compile_workflow(self.workflow)
+        summaries: list[dict[str, Any]] = []
+        for node_dict in applied_nodes:
+            nid = node_dict["id"]
+            parent_id = node_dict.get("parentId")
+            summaries.append({
+                "nodeId": nid,
+                "slug": node_dict["slug"],
+                "type": node_dict["type"],
+                "parentId": parent_id,
+                "containerEntry": bool(parent_id and nid in compiled.container_entry_ids(parent_id)),
+                "incoming": [
+                    {"sourceId": edge.source, "sourceHandle": edge.sourceHandle}
+                    for edge in compiled.incoming.get(nid, [])
+                ],
+            })
+
+        if all_patches:
+            all_patches.append({"op": "auto_layout"})
+        return summaries, all_patches
+
+    def topology_summary(self) -> dict[str, Any]:
+        """Return a compact, accurate live representation of the current workflow graph."""
+        return {
+            "id": self.workflow.id,
+            "name": self.workflow.name,
+            "description": self.workflow.description,
+            "nodeCount": len(self.workflow.nodes),
+            "edgeCount": len(self.workflow.edges),
+            "nodes": [
+                {
+                    "id": n.id,
+                    "slug": n.slug,
+                    "type": n.type,
+                    "label": n.label,
+                    "parentId": n.parentId,
+                    "disabled": bool(n.disabled),
+                    "configKeys": list((n.config or {}).keys()),
+                }
+                for n in self.workflow.nodes
+            ],
+            "edges": [
+                [e.source, e.sourceHandle or "out", e.target]
+                for e in self.workflow.edges
+            ],
+            "scopeIssues": self.scope_issues(),
+        }

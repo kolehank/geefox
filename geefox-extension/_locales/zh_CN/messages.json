@@ -1,0 +1,126 @@
+{
+  "extDescription": {
+    "message": "连接 GeeFox Desktop 与您日常使用的 Chrome / Edge，安全复用真实登录态与浏览器环境。"
+  },
+  "popupSubtitleDefault": {
+    "message": "连接本机浏览器"
+  },
+  "popupSubtitleEdge": {
+    "message": "Edge 真实环境"
+  },
+  "popupSubtitleChrome": {
+    "message": "Chrome 真实环境"
+  },
+  "statusOffline": {
+    "message": "未连接"
+  },
+  "statusUnpaired": {
+    "message": "未配对"
+  },
+  "statusConnected": {
+    "message": "已连接"
+  },
+  "statusRunning": {
+    "message": "运行中"
+  },
+  "labelChannel": {
+    "message": "连接通道"
+  },
+  "labelManagedTabs": {
+    "message": "受控标签页"
+  },
+  "labelAuthorizedTab": {
+    "message": "已授权当前页"
+  },
+  "channelWaitingWake": {
+    "message": "等待 GeeFox 唤醒"
+  },
+  "channelWaitingPair": {
+    "message": "等待 GeeFox 一键配对"
+  },
+  "channelWaitingDesktop": {
+    "message": "等待桌面端 ($PORT$)",
+    "placeholders": {
+      "port": {
+        "content": "$1",
+        "example": "8785"
+      }
+    }
+  },
+  "managedTabsCount": {
+    "message": "$COUNT$ 个",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "0"
+      }
+    }
+  },
+  "popupNote": {
+    "message": "仅操作 GeeFox 新建或您手动授权的标签页，不触碰日常浏览与隐私标签页。在 GeeFox Desktop 点击「一键配对」即可自动连接，无需手动配置。"
+  },
+  "btnAuthorizeTab": {
+    "message": "授权接管当前标签页"
+  },
+  "btnRevokeTab": {
+    "message": "取消授权当前标签页"
+  },
+  "btnReconnect": {
+    "message": "尝试重连桌面端"
+  },
+  "btnRefreshStatus": {
+    "message": "刷新连接状态"
+  },
+  "btnStopControl": {
+    "message": "停止 GeeFox 控制"
+  },
+  "wakeDetected": {
+    "message": "已检测到 GeeFox 扩展，正在完成一键配对…"
+  },
+  "wakeErrorWithDetail": {
+    "message": "连接 GeeFox 失败：$ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "连接被拒绝"
+      }
+    }
+  },
+  "wakeErrorGeneric": {
+    "message": "配对通讯失败，请确认 GeeFox Desktop 正在运行。"
+  },
+  "wakeConnectedKeepOpen": {
+    "message": "配对成功！GeeFox 扩展已连接，正在等待任务执行（请保持浏览器窗口开启）。"
+  },
+  "wakeConnectedAutoClose": {
+    "message": "配对成功！即将自动关闭此提示页…"
+  },
+  "errWsConnectFailed": {
+    "message": "未能连接桌面端 WebSocket"
+  },
+  "errCreateTabFailed": {
+    "message": "浏览器未成功创建受控标签页。"
+  },
+  "errTabNotManaged": {
+    "message": "标签页 #$TAB_ID$ 不在 GeeFox 受控白名单内，拒绝执行命令 $METHOD$。",
+    "placeholders": {
+      "tab_id": {
+        "content": "$1",
+        "example": "1"
+      },
+      "method": {
+        "content": "$2",
+        "example": "Page.navigate"
+      }
+    }
+  },
+  "errUnknownBridgeCommand": {
+    "message": "未知的扩展桥接指令: $METHOD$",
+    "placeholders": {
+      "method": {
+        "content": "$1",
+        "example": "unknown_cmd"
+      }
+    }
+  }
+}

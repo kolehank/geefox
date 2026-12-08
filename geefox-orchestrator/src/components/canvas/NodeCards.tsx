@@ -11,6 +11,7 @@ import { CATEGORY_MAP, GFlowNode, NODE_SPEC_MAP, nodeDisplayName } from "@/proto
 import { useNodeCatalog } from "@/engine/nodePackages";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
+import { formatDuration } from "@/engine/formatDuration";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { DisclosureIndicator } from "@/components/ui/Disclosure";
 import { useI18n, t, type AppLocale } from "@/i18n";
@@ -250,7 +251,7 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
         </div>
 
         {status === "success" && <span className="node-execution-readout" data-tooltip={formatSampleBadge(sample)}>
-          {duration === undefined ? formatSampleBadge(sample) : `${Math.round(duration)} ms`}
+          {duration === undefined ? formatSampleBadge(sample) : formatDuration(duration)}
         </span>}
         {status === "skipped" && <span className="node-execution-readout text-amber-300">{t("已跳过")}</span>}
         {unavailable && (

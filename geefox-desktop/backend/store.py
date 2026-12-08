@@ -7,6 +7,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+import secrets
 import sqlite3
 import threading
 from typing import Any, Callable
@@ -24,6 +25,7 @@ from backend.db_adapter import (
     mask_storage_config,
     save_storage_config,
 )
+from backend.extension_bridge import normalize_extension_config
 from backend.runtime_providers import (
     DesktopBrowserPool, browser_executable_file, create_provider_from_profile, discover_local_browsers,
     probe_browser_profile, runtime_connection_mode,
@@ -37,22 +39,26 @@ RUNTIME_NAMES = {
     "rt_local_edge": "本地Edge环境",
     "rt_local_chrome": "本地Chrome环境",
     "rt_cloakbrowser": "本地CloakBrowser环境",
+    "rt_extension_bridge": "GeeFox 插件连接",
 }
 RUNTIME_TAGS = {
     "rt_local_edge": "默认推荐",
     "rt_local_chrome": "默认推荐",
     "rt_cloakbrowser": "指纹浏览器",
+    "rt_extension_bridge": "真实浏览器",
 }
 RUNTIME_DESCRIPTIONS = {
     "local-chrome": "使用本机安装的 Chrome，支持本地启动和本地 CDP 连接。",
     "local-edge": "使用本机安装的 Edge，支持本地启动和本地 CDP 连接。",
     "cloakbrowser": "CloakBrowser 是一款开源的指纹浏览器，可以随机/自定义指纹，适用于反爬对抗。",
+    "extension-bridge": "通过「GeeFox」扩展直接接管您日常使用的 Chrome/Edge 浏览器，保留真实登录态、Cookie 与扩展插件，零冲突执行自动化流程。",
 }
 LOCAL_RUNTIME_FEATURES = ("本地启动", "CDP连接")
 RUNTIME_FEATURES = {
     "local-chrome": LOCAL_RUNTIME_FEATURES,
     "local-edge": LOCAL_RUNTIME_FEATURES,
     "cloakbrowser": (*LOCAL_RUNTIME_FEATURES, "随机指纹"),
+    "extension-bridge": ("一键配对", "真实登录态", "零端口冲突"),
 }
 TAB_ISOLATION = "任务和调试会话各用独立浏览器上下文。新会话可读取同一资料目录已保存的登录状态。"
 DEFAULT_TASK_PARALLELISM = 3
@@ -750,6 +756,12 @@ class DesktopStore:
                     WHERE kind = 'cloakbrowser' AND connection_mode != 'launch'
                     """,
                 )
+                conn.execute(
+                    f"""
+                    UPDATE {t("runtime_profiles")} SET connection_mode = 'connect', headless = 0
+                    WHERE kind = 'extension-bridge' AND (connection_mode != 'connect' OR headless != 0)
+                    """,
+                )
                 for runtime_id, tag in RUNTIME_TAGS.items():
                     conn.execute(
                         f"UPDATE {t('runtime_profiles')} SET tag = ? WHERE id = ? AND tag != ?",
@@ -760,6 +772,8 @@ class DesktopStore:
                     count = conn.execute(f"SELECT COUNT(*) FROM {t('runtime_profiles')}").fetchone()[0]
                     if count == 0:
                         self._seed_initial_data(conn, adapter)
+                    else:
+                        self._ensure_extension_bridge_runtime(conn, adapter)
 
                 if adapter.engine == "sqlite":
                     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -869,6 +883,43 @@ class DesktopStore:
                  TAB_ISOLATION, profile_dir, row["id"]),
             )
 
+    def _ensure_extension_bridge_runtime(self, conn: DBConnection, adapter: DatabaseAdapter | None = None) -> None:
+        adp = adapter or self._db
+        tbl_rt = adp.t("runtime_profiles")
+        exists = conn.execute(f"SELECT 1 FROM {tbl_rt} WHERE id = 'rt_extension_bridge'").fetchone()
+        if exists is not None:
+            return
+        now = utc_now_iso()
+        conn.execute(
+            f"""
+            INSERT INTO {tbl_rt} (
+                id, name, kind, logo_key, tag, is_default, summary, features_json,
+                executable_path, connection_mode, cdp_endpoint, user_data_dir, tab_isolation,
+                headless, proxy_url, fingerprint_config_json, last_probe_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "rt_extension_bridge",
+                RUNTIME_NAMES["rt_extension_bridge"],
+                "extension-bridge",
+                "geefox",
+                RUNTIME_TAGS["rt_extension_bridge"],
+                0,
+                RUNTIME_DESCRIPTIONS["extension-bridge"],
+                json.dumps(RUNTIME_FEATURES["extension-bridge"], ensure_ascii=False),
+                "",
+                "connect",
+                "",
+                "",
+                TAB_ISOLATION,
+                0,
+                "",
+                json.dumps(normalize_extension_config(None), ensure_ascii=False),
+                "{}",
+                now,
+            ),
+        )
+
     def _seed_initial_data(self, conn: DBConnection, adapter: DatabaseAdapter | None = None) -> None:
         adp = adapter or self._db
         tbl_rt = adp.t("runtime_profiles")
@@ -879,11 +930,13 @@ class DesktopStore:
         default_runtime_id = select_default_runtime_id(self._browser_installations)
         runtime_defaults = [
             ("rt_local_edge", "local-edge", "edge", RUNTIME_TAGS["rt_local_edge"], int(default_runtime_id == "rt_local_edge"),
-             "http://127.0.0.1:9223", "edge-profile"),
+             "launch", "http://127.0.0.1:9223", str(profiles_dir / "edge-profile"), 1, "{}"),
             ("rt_local_chrome", "local-chrome", "chrome", RUNTIME_TAGS["rt_local_chrome"], int(default_runtime_id == "rt_local_chrome"),
-             "http://127.0.0.1:9222", "chrome-profile"),
+             "launch", "http://127.0.0.1:9222", str(profiles_dir / "chrome-profile"), 1, "{}"),
             ("rt_cloakbrowser", "cloakbrowser", "cloak", RUNTIME_TAGS["rt_cloakbrowser"], int(default_runtime_id == "rt_cloakbrowser"),
-             "", "cloak-profile-01"),
+             "launch", "", str(profiles_dir / "cloak-profile-01"), 1, "{}"),
+            ("rt_extension_bridge", "extension-bridge", "geefox", RUNTIME_TAGS["rt_extension_bridge"], int(default_runtime_id == "rt_extension_bridge"),
+             "connect", "", "", 0, json.dumps(normalize_extension_config(None), ensure_ascii=False)),
         ]
         runtimes = [
             {
@@ -891,13 +944,15 @@ class DesktopStore:
                 "summary": RUNTIME_DESCRIPTIONS[kind],
                 "features": RUNTIME_FEATURES[kind],
                 "executable_path": "",
+                "connection_mode": conn_mode,
                 "cdp_endpoint": endpoint,
-                "user_data_dir": str(profiles_dir / profile),
+                "user_data_dir": user_data_dir,
                 "tab_isolation": TAB_ISOLATION,
-                "headless": 1,
+                "headless": headless_flag,
                 "proxy_url": "",
+                "fingerprint_config_json": fp_json,
             }
-            for runtime_id, kind, logo, tag, default, endpoint, profile in runtime_defaults
+            for runtime_id, kind, logo, tag, default, conn_mode, endpoint, user_data_dir, headless_flag, fp_json in runtime_defaults
         ]
 
         for rt in runtimes:
@@ -905,9 +960,9 @@ class DesktopStore:
                 f"""
                 INSERT INTO {tbl_rt} (
                     id, name, kind, logo_key, tag, is_default, summary, features_json,
-                    executable_path, cdp_endpoint, user_data_dir, tab_isolation,
+                    executable_path, connection_mode, cdp_endpoint, user_data_dir, tab_isolation,
                     headless, proxy_url, fingerprint_config_json, last_probe_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rt["id"],
@@ -919,12 +974,13 @@ class DesktopStore:
                     rt["summary"],
                     json.dumps(rt["features"], ensure_ascii=False),
                     rt["executable_path"],
+                    rt["connection_mode"],
                     rt["cdp_endpoint"],
                     rt["user_data_dir"],
                     rt["tab_isolation"],
                     rt["headless"],
                     rt["proxy_url"],
-                    "{}",
+                    rt["fingerprint_config_json"],
                     "{}",
                     now,
                 ),
@@ -990,7 +1046,7 @@ class DesktopStore:
             cdp = str(patch.get("cdpEndpoint", cur["cdp_endpoint"]))
             udd = str(patch.get("userDataDir", cur["user_data_dir"]))
             iso = str(patch.get("tabIsolation", cur["tab_isolation"]))
-            headless = int(bool(patch.get("headless", bool(cur["headless"]))))
+            headless = 0 if cur["kind"] == "extension-bridge" else int(bool(patch.get("headless", bool(cur["headless"]))))
             proxy = str(patch.get("proxyUrl", cur["proxy_url"]))
 
             raw_cur_fp = cur["fingerprint_config_json"] if "fingerprint_config_json" in cur.keys() else "{}"
@@ -999,18 +1055,29 @@ class DesktopStore:
             except (TypeError, ValueError):
                 cur_fp_dict = {}
             cur_fp_norm = normalize_fingerprint_config(cur_fp_dict) if cur["kind"] == "cloakbrowser" else None
+            cur_ext_norm = normalize_extension_config(cur_fp_dict) if cur["kind"] == "extension-bridge" else None
             fp_json = raw_cur_fp or "{}"
             fp_changed = False
             next_fp_norm = cur_fp_norm
+            next_ext_norm = cur_ext_norm
             if cur["kind"] == "cloakbrowser" and isinstance(patch.get("fingerprintConfig"), dict):
                 next_fp_norm = normalize_fingerprint_config(patch["fingerprintConfig"])
                 if next_fp_norm != cur_fp_norm:
                     fp_changed = True
                     fp_json = json.dumps(next_fp_norm, ensure_ascii=False)
+            elif cur["kind"] == "extension-bridge":
+                ext_patch = patch.get("extensionConfig") if isinstance(patch.get("extensionConfig"), dict) else patch.get("fingerprintConfig")
+                if isinstance(ext_patch, dict):
+                    next_ext_norm = normalize_extension_config(ext_patch)
+                    if next_ext_norm != cur_ext_norm or not raw_cur_fp or raw_cur_fp == "{}":
+                        fp_changed = True
+                        fp_json = json.dumps(next_ext_norm, ensure_ascii=False)
 
             provider = create_provider_from_profile({
                 "kind": cur["kind"], "connectionMode": mode, "executablePath": exe,
-                "cdpEndpoint": cdp, "userDataDir": udd, "fingerprintConfig": next_fp_norm,
+                "cdpEndpoint": cdp, "userDataDir": udd,
+                "fingerprintConfig": next_fp_norm,
+                "extensionConfig": next_ext_norm,
             }, data_dir=self.data_dir)
             provider.validate()
             changed = (
@@ -1051,10 +1118,21 @@ class DesktopStore:
                 )
 
     async def probe_runtime(
-        self, runtime_id: str, *, live_launch: bool = False, pool: DesktopBrowserPool | None = None,
+        self,
+        runtime_id: str,
+        *,
+        live_launch: bool = False,
+        pool: DesktopBrowserPool | None = None,
+        extension_hub: Any = None,
     ) -> dict[str, Any]:
         rt = self.get_runtime(runtime_id)
-        report = await probe_browser_profile(rt, live_launch=live_launch, pool=pool, data_dir=self.data_dir)
+        report = await probe_browser_profile(
+            rt,
+            live_launch=live_launch,
+            pool=pool,
+            data_dir=self.data_dir,
+            extension_hub=extension_hub,
+        )
         tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
@@ -1079,6 +1157,7 @@ class DesktopStore:
                 "packageInstalled": discovered.get("packageInstalled", False),
             }
         fingerprint_config = None
+        extension_config = None
         persistent_seed = None
         if kind == "cloakbrowser":
             raw_fp = row["fingerprint_config_json"] if "fingerprint_config_json" in row.keys() else "{}"
@@ -1093,6 +1172,13 @@ class DesktopStore:
                     persistent_seed = read_profile_seed(Path(udd_str).expanduser())
             except OSError:
                 persistent_seed = None
+        elif kind == "extension-bridge":
+            raw_ext = row["fingerprint_config_json"] if "fingerprint_config_json" in row.keys() else "{}"
+            try:
+                parsed_ext = json.loads(raw_ext or "{}")
+            except (TypeError, ValueError):
+                parsed_ext = {}
+            extension_config = normalize_extension_config(parsed_ext)
         return {
             "id": row["id"],
             "name": RUNTIME_NAMES.get(row["id"], row["name"]),
@@ -1107,9 +1193,10 @@ class DesktopStore:
             "cdpEndpoint": row["cdp_endpoint"],
             "userDataDir": row["user_data_dir"],
             "tabIsolation": row["tab_isolation"],
-            "headless": bool(row["headless"]),
+            "headless": False if kind == "extension-bridge" else bool(row["headless"]),
             "proxyUrl": row["proxy_url"],
             "fingerprintConfig": fingerprint_config,
+            "extensionConfig": extension_config,
             "persistentSeed": persistent_seed,
             "probe": json.loads(row["last_probe_json"]),
             "installation": installation,
@@ -1317,6 +1404,30 @@ class DesktopStore:
             "detectSleepWakeMisfire": bool(merged.get("detectSleepWakeMisfire")),
             "startupCatchupDelaySec": delay,
         }
+
+    def get_or_create_extension_pair_token(self) -> str:
+        tbl = self._db.t("desktop_preferences")
+        kcol = self._db._ident("key")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                f"SELECT value_json FROM {tbl} WHERE {kcol} = 'extension_pair_token'"
+            ).fetchone()
+            if row is not None:
+                try:
+                    parsed = json.loads(row["value_json"])
+                    token = str((parsed or {}).get("token") or "").strip()
+                    if token:
+                        return token
+                except Exception:
+                    pass
+            token = secrets.token_urlsafe(32)
+            self._db.upsert(
+                conn,
+                "desktop_preferences",
+                ("key",),
+                {"key": "extension_pair_token", "value_json": json.dumps({"token": token})},
+            )
+            return token
 
     def scheduler_settings(self) -> dict[str, Any]:
         tbl = self._db.t("desktop_preferences")

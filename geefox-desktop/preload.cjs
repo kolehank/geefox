@@ -41,4 +41,5 @@ contextBridge.exposeInMainWorld("dsCrawlerDesktop", {
   getUpdateRuntime: () => ipcRenderer.invoke("dscrawler:get-update-runtime"),
   installUpdate: (payload) => ipcRenderer.invoke("dscrawler:install-update", payload),
   revealFile: (filePath) => ipcRenderer.invoke("dscrawler:reveal-file", filePath),
+  openExtensionFolder: () => ipcRenderer.invoke("dscrawler:open-extension-folder"),
 });

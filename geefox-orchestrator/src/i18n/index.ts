@@ -264,6 +264,31 @@ export function translateRuntimeMessage(raw: string | null | undefined): string 
     return `CloakBrowser engine ready · Concurrency cap ${cloakReadyTest[1]} · Vault writable: ${cloakReadyTest[2]}`;
   }
 
+  const extRpcTimeout = /^扩展执行指令 `([^`]+)` 超时（(\d+)s），请检查浏览器状态或刷新扩展后重试。$/.exec(trimmed);
+  if (extRpcTimeout) {
+    return `Extension command \`${extRpcTimeout[1]}\` timed out (${extRpcTimeout[2]}s). Check your browser or reload the extension and try again.`;
+  }
+
+  const extExeMissing = /^配置的浏览器可执行文件不存在：(.+)$/.exec(trimmed);
+  if (extExeMissing) {
+    return `Configured browser executable not found: ${extExeMissing[1]}`;
+  }
+
+  const extOpenDirFailed = /^打开扩展目录失败[:：]\s*(.+)$/.exec(trimmed);
+  if (extOpenDirFailed) {
+    return `Failed to open extension folder: ${extOpenDirFailed[1]}`;
+  }
+
+  const extTabNotManaged = /^标签页 #(\d+) 不在 GeeFox 受控白名单内，拒绝执行命令 (.+)。$/.exec(trimmed);
+  if (extTabNotManaged) {
+    return `Tab #${extTabNotManaged[1]} is not in the GeeFox managed allowlist; rejected command ${extTabNotManaged[2]}.`;
+  }
+
+  const extUnknownCmd = /^未知的扩展桥接指令[:：]\s*(.+)$/.exec(trimmed);
+  if (extUnknownCmd) {
+    return `Unknown extension bridge command: ${extUnknownCmd[1]}`;
+  }
+
   return raw;
 }
 

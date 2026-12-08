@@ -18,14 +18,20 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlsplit
 from playwright.async_api import BrowserContext, Error as PlaywrightError, Page, Response
 
-from geefox_actuator.browser.dom_distiller import distill_live_dom, pick_element_at_point
+from geefox_actuator.browser.dom_distiller import (
+    detect_page_diagnostics,
+    distill_live_dom,
+    inspect_dom_subtree,
+    pick_element_at_point,
+)
 from geefox_actuator.browser.humanize import (
     resolve_effective_platform,
     resolve_session_humanize_preset,
 )
-from geefox_actuator.browser.locator import test_and_highlight_locator
+from geefox_actuator.browser.locator import resolve_smart_locator, test_and_highlight_locator
 from geefox_actuator.browser.provider import BrowserProvider, create_browser_provider
 from geefox_actuator.browser.proxy import (
     LocalProxyBridge,
@@ -33,10 +39,110 @@ from geefox_actuator.browser.proxy import (
     needs_local_socks_bridge,
     proxy_spec_to_playwright_dict,
 )
+from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.models.events import LocatorTestResult, utc_now_iso
 
 
 _UNSET = object()
+_SENSITIVE_REQ_KEYS = {
+    "password", "passwd", "pwd", "token", "access_token", "refresh_token",
+    "secret", "secretkey", "secret_key", "authorization", "cookie", "cookies",
+    "apikey", "api_key", "sessionid",
+}
+_SAFE_REQ_HEADERS = {"content-type", "accept", "x-requested-with", "referer"}
+
+
+def _redact_json_obj(val: Any, depth: int = 5) -> Any:
+    if depth <= 0:
+        return val
+    if isinstance(val, dict):
+        return {
+            k: ("[redacted]" if str(k).lower() in _SENSITIVE_REQ_KEYS else _redact_json_obj(v, depth - 1))
+            for k, v in val.items()
+        }
+    if isinstance(val, list):
+        return [_redact_json_obj(item, depth - 1) for item in val[:20]]
+    return val
+
+
+def _redact_post_data(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+            redacted = json.dumps(_redact_json_obj(parsed), ensure_ascii=False, default=str)
+            return redacted[:500]
+        except Exception:
+            pass
+    # Redact form-encoded secrets like key=val&password=xxx
+    text = re.sub(
+        r"(?i)((?:^|&)(?:password|passwd|pwd|token|access_token|refresh_token|secret|apikey|api_key)=)[^&]*",
+        r"\1[redacted]",
+        text,
+    )
+    return text[:500]
+
+
+def _infer_json_schema(value: Any, depth: int = 3) -> Any:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    if isinstance(value, list):
+        item_schema: Any = "any"
+        if value and depth > 0:
+            item_schema = _infer_json_schema(value[0], depth - 1)
+        return {"type": "array", "length": len(value), "itemSchema": item_schema}
+    if isinstance(value, dict):
+        if depth <= 0:
+            return {"type": "object", "keys": list(value.keys())[:15]}
+        return {str(k): _infer_json_schema(v, depth - 1) for k, v in list(value.items())[:20]}
+    return type(value).__name__
+
+
+def _detect_json_list_paths(body: Any, max_depth: int = 4) -> list[dict[str, Any]]:
+    dict_lists: list[dict[str, Any]] = []
+    scalar_lists: list[dict[str, Any]] = []
+
+    def _walk(val: Any, path: str, depth: int) -> None:
+        if depth > max_depth:
+            return
+        if isinstance(val, list):
+            if not val:
+                return
+            first_dict = next((item for item in val if isinstance(item, dict)), None)
+            if first_dict is not None:
+                dict_lists.append({
+                    "path": path or "$root",
+                    "length": len(val),
+                    "itemKeys": [str(k) for k in list(first_dict.keys())[:15]],
+                })
+            else:
+                scalar_lists.append({
+                    "path": path or "$root",
+                    "length": len(val),
+                    "itemKeys": [],
+                })
+            return
+        if isinstance(val, dict):
+            for k, v in list(val.items())[:30]:
+                next_path = f"{path}.{k}" if path else str(k)
+                _walk(v, next_path, depth + 1)
+
+    _walk(body, "", 0)
+    chosen = dict_lists if dict_lists else scalar_lists
+    chosen.sort(key=lambda item: item["length"], reverse=True)
+    return chosen[:5]
 
 
 def _merge_pending_fingerprint(
@@ -219,6 +325,8 @@ class BrowserSession:
         self._parent_preview_session: BrowserSession | None = None
         self.network_taps: dict[str, NetworkTapBuffer] = {}
         self.recent_api_log: deque[dict[str, Any]] = deque(maxlen=60)
+        self._last_main_status: int | None = None
+        self._recent_console_errors: deque[str] = deque(maxlen=10)
         self._started = False
         self._browser_disabled = False
         self._pending_browser_config: dict[str, Any] | None = None
@@ -289,11 +397,16 @@ class BrowserSession:
         return False
 
     async def apply_browser_config(self, page: Page, cfg: dict[str, Any]) -> None:
-        if cfg.get("viewport") and not self._is_cloak_native_viewport():
+        if cfg.get("viewport") and not self._is_cloak_native_viewport() and not getattr(self.provider, "preserves_user_viewport", False):
             await page.set_viewport_size(cfg["viewport"])
+        page_scoped = bool(getattr(self.provider, "page_scoped_routing_only", False))
         headers = cfg.get("headers") or {}
         if headers:
-            await page.context.set_extra_http_headers({k: str(v) for k, v in headers.items()})
+            header_map = {k: str(v) for k, v in headers.items()}
+            if page_scoped:
+                await page.set_extra_http_headers(header_map)
+            else:
+                await page.context.set_extra_http_headers(header_map)
         cookies = cfg.get("cookies") or []
         if cookies:
             await page.context.add_cookies(cookies)
@@ -305,7 +418,10 @@ class BrowserSession:
                 else:
                     await route.continue_()
 
-            await page.context.route("**/*", _block_handler)
+            if page_scoped:
+                await page.route("**/*", _block_handler)
+            else:
+                await page.context.route("**/*", _block_handler)
 
     async def ensure_started(self, **context_opts: Any) -> Page:
         if self._browser_disabled:
@@ -326,7 +442,7 @@ class BrowserSession:
 
         merged_opts = {**(pending.get("ctx_opts", {}) if pending else {}), **context_opts}
         is_cloak = getattr(self.provider, "kind", "") == "cloakbrowser"
-        if not is_cloak:
+        if not is_cloak and not getattr(self.provider, "preserves_user_viewport", False):
             merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
         if self.explicit_direct_proxy and "proxy" not in merged_opts:
             merged_opts["proxy"] = None
@@ -390,6 +506,12 @@ class BrowserSession:
         force_geoip_refresh: bool | None = None,
     ) -> dict[str, Any]:
         scope_norm = apply_scope if apply_scope in ("all", "http_only", "browser_only") else "all"
+        if (
+            scope_norm in ("all", "browser_only")
+            and spec is not None
+            and not getattr(self.provider, "supports_proxy_override", True)
+        ):
+            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，沿用浏览器自身网络环境，不支持动态切换代理。")
         if scope_norm in ("all", "http_only"):
             self.active_http_proxy = spec
         context_restarted = False
@@ -527,6 +649,8 @@ class BrowserSession:
         clear_bound_profile: bool = False,
     ) -> dict[str, Any]:
         """Restart or start CloakBrowser with updated identity/fingerprint/GeoIP flags."""
+        if not getattr(self.provider, "supports_cloak_fingerprint", True):
+            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，不支持 CloakBrowser 指纹伪装，请切换至 CloakBrowser 运行环境。")
         if fingerprint_override is not None:
             self.pending_fingerprint_config = _merge_pending_fingerprint(
                 self.pending_fingerprint_config, fingerprint_override
@@ -741,9 +865,24 @@ class BrowserSession:
 
         page.on("popup", on_popup)
 
+        def _on_console(msg: Any) -> None:
+            with suppress(Exception):
+                if getattr(msg, "type", None) == "error":
+                    self._recent_console_errors.append(str(msg.text)[:200])
+
+        def _on_pageerror(err: Any) -> None:
+            with suppress(Exception):
+                self._recent_console_errors.append(str(err)[:200])
+
+        page.on("console", _on_console)
+        page.on("pageerror", _on_pageerror)
+
         async def _on_response(resp: Response) -> None:
             try:
                 req = resp.request
+                with suppress(Exception):
+                    if req.is_navigation_request() and resp.frame == page.main_frame:
+                        self._last_main_status = resp.status
                 rtype = req.resource_type
                 url = resp.url
                 content_type = (resp.headers.get("content-type") or "").lower()
@@ -771,12 +910,25 @@ class BrowserSession:
                     except Exception:
                         parsed_body = None
 
+                raw_post: str | None = None
+                with suppress(Exception):
+                    raw_post = req.post_data
+                safe_headers: dict[str, str] = {}
+                with suppress(Exception):
+                    safe_headers = {
+                        str(k).lower(): str(v)[:200]
+                        for k, v in (req.headers or {}).items()
+                        if str(k).lower() in _SAFE_REQ_HEADERS
+                    }
+
                 entry = {
                     "url": url,
                     "method": req.method,
                     "status": resp.status,
                     "contentType": content_type,
                     "body": parsed_body,
+                    "postData": _redact_post_data(raw_post),
+                    "requestHeaders": safe_headers,
                     "timestamp": utc_now_iso(),
                 }
                 if is_api_candidate and parsed_body is not None:
@@ -860,14 +1012,28 @@ class BrowserSession:
         if url:
             await self.cancel_preview_pointer()
             self.recent_api_log.clear()
+            self._recent_console_errors.clear()
+            self._last_main_status = None
             target_url = url if url.startswith(("http://", "https://", "file://")) else f"https://{url}"
-            await page.goto(target_url, wait_until=wait_until, timeout=35000)  # type: ignore[arg-type]
+            nav_resp = await page.goto(target_url, wait_until=wait_until, timeout=35000)  # type: ignore[arg-type]
+            if nav_resp is not None:
+                self._last_main_status = nav_resp.status
             if settle_ms > 0:
                 await asyncio.sleep(settle_ms / 1000.0)
 
         dom_summary = await distill_live_dom(page)
         page_version = self.page_version
         screenshot_b64 = await self.capture_viewport_base64(quality=75)
+        diagnostics: dict[str, Any] = {}
+        try:
+            diagnostics = await detect_page_diagnostics(
+                page,
+                main_status=self._last_main_status,
+                initial_url=url,
+                console_errors=list(self._recent_console_errors),
+            )
+        except Exception:
+            diagnostics = {}
 
         # Summarize captured JSON APIs discovered during real page rendering
         api_endpoints: list[dict[str, Any]] = []
@@ -889,6 +1055,8 @@ class BrowserSession:
                 "bodyShape": shape,
                 "topKeys": top_keys,
                 "listLength": item_count,
+                "detectedListPaths": _detect_json_list_paths(body)[:3],
+                "hasPostData": bool(entry.get("postData")),
             })
             if len(api_endpoints) >= 10:
                 break
@@ -897,8 +1065,213 @@ class BrowserSession:
             "sessionId": self.session_id,
             "dom": dom_summary,
             "capturedJsonApis": api_endpoints,
+            "diagnostics": diagnostics,
             "screenshotBase64": screenshot_b64,
             "pageVersion": page_version,
+        }
+
+    async def inspect_dom(
+        self,
+        selector: str = "body",
+        *,
+        max_depth: int = 4,
+        max_children: int = 12,
+        max_nodes: int = 120,
+        include_attributes: bool = True,
+        frame_chain: list[str] | None = None,
+    ) -> dict[str, Any]:
+        page = await self.ensure_started()
+        return await inspect_dom_subtree(
+            page,
+            selector=selector,
+            max_depth=max_depth,
+            max_children=max_children,
+            max_nodes=max_nodes,
+            include_attributes=include_attributes,
+            frame_chain=frame_chain,
+        )
+
+    def inspect_captured_apis(
+        self,
+        url_pattern: str = "",
+        *,
+        include_sample: bool = True,
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        clamped_limit = min(10, max(1, int(limit)))
+        pattern = (url_pattern or "").strip()
+        apis: list[dict[str, Any]] = []
+        seen_bases: set[str] = set()
+        for entry in reversed(self.recent_api_log):
+            url = str(entry.get("url") or "")
+            if pattern and not matches_url_pattern(url, pattern):
+                continue
+            if not pattern:
+                base_u = url.split("?")[0]
+                if base_u in seen_bases:
+                    continue
+                seen_bases.add(base_u)
+
+            body = entry.get("body")
+            parsed_url = urlsplit(url)
+            q_pairs = parse_qsl(parsed_url.query, keep_blank_values=True)
+            query_params = {k: str(v)[:120] for k, v in q_pairs[:15]}
+
+            item: dict[str, Any] = {
+                "url": url,
+                "method": entry.get("method"),
+                "status": entry.get("status"),
+                "contentType": entry.get("contentType"),
+                "timestamp": entry.get("timestamp"),
+                "queryParams": query_params,
+                "schema": _infer_json_schema(body, depth=3),
+                "detectedListPaths": _detect_json_list_paths(body, max_depth=4),
+            }
+            if entry.get("postData"):
+                item["postDataPreview"] = entry["postData"]
+            if entry.get("requestHeaders"):
+                item["requestHeaders"] = entry["requestHeaders"]
+            if include_sample:
+                item["sampleBody"] = sample_value(body, depth=4)
+            apis.append(item)
+            if len(apis) >= clamped_limit:
+                break
+
+        return {
+            "ok": True,
+            "totalCaptured": len(self.recent_api_log),
+            "matchedCount": len(apis),
+            "apis": apis,
+        }
+
+    async def interact_probe(
+        self,
+        *,
+        action_type: str,
+        strategy: str = "css",
+        selector: str = "",
+        role_name: str = "",
+        has_text: str = "",
+        text: str = "",
+        press_enter: bool = False,
+        url: str = "",
+        wait_ms: int = 1000,
+        frame_chain: list[str] | None = None,
+    ) -> dict[str, Any]:
+        page = await self.ensure_started()
+        prev_url = page.url
+        existing_pages = set(self.context.pages) if self.context is not None else set()
+        opened_new_tab = False
+        detail: dict[str, Any] = {}
+
+        def _loc_spec(*, nth: str = "first") -> dict[str, Any]:
+            return {
+                "strategy": strategy or "css",
+                "selector": selector,
+                "roleName": role_name,
+                "hasText": has_text,
+                "frameChain": list(frame_chain or []),
+                "nth": nth,
+            }
+
+        try:
+            action = (action_type or "click").strip()
+            if action == "goto":
+                if not url.strip():
+                    raise ValueError("actionType='goto' 需要提供 url。")
+                target = url.strip()
+                if not target.startswith(("http://", "https://", "file://")):
+                    target = f"https://{target}"
+                self._last_main_status = None
+                nav_resp = await page.goto(target, wait_until="domcontentloaded", timeout=25000)
+                if nav_resp is not None:
+                    self._last_main_status = nav_resp.status
+            elif action == "goBack":
+                if len(self._page_stack) > 1:
+                    await self.pop_page(close_tab=True)
+                    page = self.current_page
+                    detail["closedTab"] = True
+                else:
+                    await page.go_back(wait_until="domcontentloaded", timeout=10000)
+            elif action == "scrollBottom":
+                before_h = await page.evaluate("() => document.documentElement.scrollHeight")
+                for _ in range(3):
+                    await page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+                    await asyncio.sleep(0.45)
+                after_h = await page.evaluate("() => document.documentElement.scrollHeight")
+                detail["scrollHeightBefore"] = before_h
+                detail["scrollHeightAfter"] = after_h
+            elif action == "removeOverlay":
+                loc, _ = await resolve_smart_locator(page, _loc_spec(nth="all"), apply_nth=False)
+                removed = await loc.evaluate_all("els => { els.forEach(el => el.remove()); return els.length; }")
+                detail["removedCount"] = int(removed or 0)
+            elif action == "click":
+                loc, _ = await resolve_smart_locator(page, _loc_spec(nth="first"))
+                await loc.click(timeout=10000)
+                if self.context is not None:
+                    new_pages = [p for p in self.context.pages if p not in existing_pages and not p.is_closed()]
+                    if not new_pages and page.url == prev_url:
+                        with suppress(Exception):
+                            popup = await self.context.wait_for_event("page", timeout=500)
+                            if popup and not popup.is_closed():
+                                new_pages = [popup]
+                    if new_pages:
+                        popup_page = new_pages[-1]
+                        with suppress(Exception):
+                            await popup_page.wait_for_load_state("domcontentloaded", timeout=10000)
+                        self.push_page(popup_page)
+                        page = self.current_page
+                        opened_new_tab = True
+            elif action == "fill":
+                loc, _ = await resolve_smart_locator(page, _loc_spec(nth="first"))
+                await loc.fill(text, timeout=10000)
+                if press_enter:
+                    await loc.press("Enter", timeout=10000)
+                    await asyncio.sleep(min(max(int(wait_ms), 300), 3000) / 1000.0)
+            elif action == "press":
+                key_name = text.strip() or "Enter"
+                if selector.strip():
+                    loc, _ = await resolve_smart_locator(page, _loc_spec(nth="first"))
+                    await loc.press(key_name, timeout=10000)
+                else:
+                    await page.keyboard.press(key_name)
+            elif action == "hover":
+                loc, _ = await resolve_smart_locator(page, _loc_spec(nth="first"))
+                await loc.hover(timeout=10000)
+            elif action == "waitFor":
+                ms = min(max(int(wait_ms), 100), 15000)
+                if selector.strip():
+                    loc, _ = await resolve_smart_locator(page, _loc_spec(nth="first"))
+                    await loc.wait_for(state="visible", timeout=max(ms, 1000))
+                else:
+                    await asyncio.sleep(ms / 1000.0)
+            else:
+                raise ValueError(f"不支持的交互动作: {action}")
+        except Exception as exc:
+            current_url = prev_url
+            with suppress(RuntimeError):
+                current_url = self.current_page.url
+            return {
+                "ok": False,
+                "actionType": action_type,
+                "error": str(exc),
+                "previousUrl": prev_url,
+                "currentUrl": current_url,
+                "urlChanged": current_url != prev_url,
+                "openedNewTab": False,
+            }
+
+        current_url = prev_url
+        with suppress(RuntimeError):
+            current_url = self.current_page.url
+        return {
+            "ok": True,
+            "actionType": action_type,
+            "previousUrl": prev_url,
+            "currentUrl": current_url,
+            "urlChanged": current_url != prev_url,
+            "openedNewTab": opened_new_tab,
+            **detail,
         }
 
     async def test_locator(
@@ -1040,3 +1413,5 @@ class BrowserSession:
         self._cloak_profile_dir = None
         self._cloak_profile_name = None
         self._pending_force_geoip_refresh = False
+        self._last_main_status = None
+        self._recent_console_errors.clear()

@@ -220,5 +220,15 @@ DsCrawler Desktop 是一款开箱即用的跨平台桌面应用，将 **可视�
 商业授权与合作咨询：`feedback.local` ·   
 Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=gee-fox%2Fgeefox&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=gee-fox/geefox&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=gee-fox/geefox&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=gee-fox/geefox&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ## 推广致谢
 [Linux.do](https://linux.do/)

@@ -7,6 +7,7 @@ import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { StepTrace } from "@/protocol/types";
 import { readPreference, savePreference } from "@/engine/appearance";
+import { formatDuration } from "@/engine/formatDuration";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { useI18n, t, translateRuntimeMessage } from "@/i18n";
 
@@ -133,7 +134,7 @@ function TraceValues({
                             {worker.children.map((step, sIdx) => {
                               const stepLabel = [
                                 step.label,
-                                step.status === "error" ? t("失败") : `${Math.round(step.durationMs)} ms`,
+                                step.status === "error" ? t("失败") : formatDuration(step.durationMs),
                               ].filter(Boolean).join(" · ");
                               return (
                                 <Disclosure key={step.nodeId || sIdx} defaultOpen={step.status === "error"} label={stepLabel}>
@@ -423,7 +424,7 @@ export function LiveDebugDock({
                     <small>{step.output.succeeded ?? 0}/{step.output.totalTasks}</small>
                   )}
                   {step.iteration != null && <small>{t("第 {iteration} 轮", { iteration: step.iteration + 1 })}</small>}
-                  <small>{step.status === "running" ? t("运行中") : Math.round(step.durationMs) + " ms"}</small>
+                  <small>{step.status === "running" ? t("运行中") : formatDuration(step.durationMs)}</small>
                 </StudioButton>;
               })}
             </div>

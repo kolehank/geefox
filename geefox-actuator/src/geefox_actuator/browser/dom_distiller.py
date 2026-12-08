@@ -6,8 +6,10 @@ using computed styles, bounding boxes, and structural sibling clustering — nev
 
 from __future__ import annotations
 
+import re
 from typing import Any
-from playwright.async_api import Error as PlaywrightError, Page
+from urllib.parse import urlsplit
+from playwright.async_api import Error as PlaywrightError, Frame, Page
 
 
 _DOM_DISTILLER_JS = r"""
@@ -645,3 +647,321 @@ async def pick_element_at_point(
         })
         return screen_result(info, geometry, chain) if info else None
     return selected
+
+
+_DOM_SUBTREE_INSPECTOR_JS = r"""
+({ selector, maxDepth, maxChildren, maxNodes, includeAttributes }) => {
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0;
+  };
+
+  let matches = [];
+  try {
+    matches = Array.from(document.querySelectorAll(selector || 'body'));
+  } catch (err) {
+    return {
+      ok: false,
+      url: window.location.href,
+      selector: selector || 'body',
+      matchedCount: 0,
+      error: `Invalid selector: ${err && err.message ? err.message : String(err)}`
+    };
+  }
+
+  if (!matches.length) {
+    return {
+      ok: false,
+      url: window.location.href,
+      selector: selector || 'body',
+      matchedCount: 0,
+      error: `Selector matched 0 elements on page (${window.location.href}).`
+    };
+  }
+
+  const rootEl = matches.find(isVisible) || matches[0];
+  let nodeCount = 0;
+  let truncated = false;
+
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+  const KEEP_ATTRS = ['href', 'src', 'data-src', 'alt', 'title', 'name', 'type', 'placeholder', 'role', 'aria-label', 'datetime', 'value'];
+
+  const readAttrs = (el) => {
+    if (!includeAttributes || !el.attributes) return undefined;
+    const out = {};
+    for (const key of KEEP_ATTRS) {
+      if (el.hasAttribute(key)) {
+        const val = el.getAttribute(key);
+        if (val !== null) out[key] = String(val).slice(0, 160);
+      }
+    }
+    let dataCount = 0;
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name.startsWith('data-') && attr.name !== 'data-src' && !attr.name.startsWith('data-geefox-')) {
+        out[attr.name] = String(attr.value || '').slice(0, 160);
+        dataCount++;
+        if (dataCount >= 6) break;
+      }
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+
+  const directText = (el) => {
+    const parts = [];
+    for (const child of Array.from(el.childNodes || [])) {
+      if (child.nodeType === 3) {
+        const txt = (child.nodeValue || '').trim().replace(/\s+/g, ' ');
+        if (txt) parts.push(txt);
+      }
+    }
+    const own = parts.join(' ').trim();
+    if (own) return own.slice(0, 120);
+    if (!el.children || el.children.length === 0) {
+      const leaf = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+      return leaf ? leaf.slice(0, 120) : '';
+    }
+    return '';
+  };
+
+  const visit = (el, depth) => {
+    if (!el || el.nodeType !== 1 || SKIP_TAGS.has(el.tagName)) return null;
+    if (nodeCount >= maxNodes) {
+      truncated = true;
+      return null;
+    }
+    nodeCount++;
+
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'svg') {
+      return { tag: 'svg' };
+    }
+
+    const node = { tag };
+    if (el.id) node.id = el.id;
+    const classes = Array.from(el.classList || []).filter(c => c && c.length < 48).slice(0, 4);
+    if (classes.length) node.classes = classes;
+    const attrs = readAttrs(el);
+    if (attrs) node.attrs = attrs;
+    const text = directText(el);
+    if (text) node.text = text;
+
+    const shadowChildren = el.shadowRoot
+      ? Array.from(el.shadowRoot.children || []).filter(c => !SKIP_TAGS.has(c.tagName))
+      : [];
+    const lightChildren = Array.from(el.children || []).filter(c => !SKIP_TAGS.has(c.tagName));
+    if (el.shadowRoot) node.shadowRoot = true;
+
+    const rawChildren = shadowChildren.length ? shadowChildren : lightChildren;
+    node.childCount = rawChildren.length;
+
+    if (rawChildren.length > 0) {
+      if (depth >= maxDepth) {
+        truncated = true;
+        node.truncatedChildren = rawChildren.length;
+      } else {
+        const visited = [];
+        const limit = Math.min(rawChildren.length, maxChildren);
+        for (let i = 0; i < limit; i++) {
+          if (nodeCount >= maxNodes) {
+            truncated = true;
+            break;
+          }
+          const childObj = visit(rawChildren[i], depth + 1);
+          if (childObj) visited.push(childObj);
+        }
+        if (rawChildren.length > visited.length) {
+          truncated = true;
+          node.truncatedChildren = rawChildren.length - visited.length;
+        }
+        if (visited.length) node.children = visited;
+      }
+    }
+    return node;
+  };
+
+  const tree = visit(rootEl, 0);
+  return {
+    ok: true,
+    url: window.location.href,
+    selector: selector || 'body',
+    matchedCount: matches.length,
+    truncated,
+    nodeCount,
+    tree,
+  };
+}
+"""
+
+
+async def inspect_dom_subtree(
+    page: Page,
+    selector: str = "body",
+    *,
+    max_depth: int = 4,
+    max_children: int = 12,
+    max_nodes: int = 120,
+    include_attributes: bool = True,
+    frame_chain: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return a pruned, attribute-aware live DOM subtree for selector inspection."""
+    chain = [str(f).strip() for f in (frame_chain or []) if str(f).strip()]
+    target_frame: Frame = page.main_frame
+    for frame_sel in chain:
+        handle = None
+        child: Frame | None = None
+        try:
+            handle = await target_frame.query_selector(frame_sel)
+            if handle is None:
+                return {
+                    "ok": False,
+                    "url": page.url,
+                    "selector": selector or "body",
+                    "matchedCount": 0,
+                    "frameChain": chain,
+                    "error": f"找不到匹配的 iframe: {frame_sel}",
+                }
+            child = await handle.content_frame()
+        finally:
+            if handle is not None:
+                try:
+                    await handle.dispose()
+                except Exception:
+                    pass
+        if child is None:
+            return {
+                "ok": False,
+                "url": page.url,
+                "selector": selector or "body",
+                "matchedCount": 0,
+                "frameChain": chain,
+                "error": f"元素 {frame_sel} 不是可访问的同源或可检视 frame。",
+            }
+        target_frame = child
+
+    clamped_depth = min(8, max(1, int(max_depth)))
+    clamped_children = min(30, max(1, int(max_children)))
+    clamped_nodes = min(250, max(10, int(max_nodes)))
+
+    result = await target_frame.evaluate(
+        _DOM_SUBTREE_INSPECTOR_JS,
+        {
+            "selector": (selector or "body").strip() or "body",
+            "maxDepth": clamped_depth,
+            "maxChildren": clamped_children,
+            "maxNodes": clamped_nodes,
+            "includeAttributes": bool(include_attributes),
+        },
+    )
+    if isinstance(result, dict):
+        result["frameChain"] = chain
+    return result
+
+
+_PAGE_DIAGNOSTICS_JS = r"""
+() => {
+  const body = document.body;
+  const text = (body ? body.innerText : '') || '';
+  const trimmed = text.trim();
+  const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
+  const iframeCount = document.querySelectorAll('iframe').length;
+  const hasChallengeDom = Boolean(
+    document.querySelector('#challenge-running, #cf-challenge-running, .cf-turnstile, iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"]')
+  );
+  return {
+    finalUrl: window.location.href,
+    title: document.title || '',
+    textLength: trimmed.length,
+    hasPasswordInput,
+    iframeCount,
+    hasChallengeDom,
+    bodySample: trimmed.slice(0, 600),
+  };
+}
+"""
+
+_LOGIN_URL_RE = re.compile(r"/(?:login|signin|sign-in|passport|auth|account/login)(?:/|$|\?)", re.IGNORECASE)
+_LOGIN_TEXT_RE = re.compile(r"(请先登录|扫码登录|账号登录|密码登录|sign\s*in|log\s*in)", re.IGNORECASE)
+_BOT_CHALLENGE_RE = re.compile(
+    r"(just a moment|checking your browser|cf-turnstile|recaptcha|hcaptcha|geetest|"
+    r"verify you are human|人机验证|滑块验证|安全验证|拖动滑块|完成验证)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_compare_url(raw_url: str) -> tuple[str, str]:
+    candidate = raw_url.strip()
+    if candidate and not candidate.startswith(("http://", "https://", "file://")):
+        candidate = f"https://{candidate}"
+    parts = urlsplit(candidate)
+    path = parts.path.rstrip("/") or "/"
+    return parts.netloc.lower(), path
+
+
+async def detect_page_diagnostics(
+    page: Page,
+    *,
+    main_status: int | None = None,
+    initial_url: str | None = None,
+    console_errors: list[str] | None = None,
+) -> dict[str, Any]:
+    """Detect login walls, bot challenges, HTTP errors, redirects, and skeleton pages."""
+    snap = await page.evaluate(_PAGE_DIAGNOSTICS_JS)
+    final_url = str(snap.get("finalUrl") or page.url or "")
+    title = str(snap.get("title") or "")
+    text_length = int(snap.get("textLength") or 0)
+    has_password = bool(snap.get("hasPasswordInput"))
+    has_challenge_dom = bool(snap.get("hasChallengeDom"))
+    body_sample = str(snap.get("bodySample") or "")
+
+    redirected_from: str | None = None
+    if initial_url:
+        try:
+            if _normalize_compare_url(initial_url) != _normalize_compare_url(final_url):
+                redirected_from = initial_url
+        except ValueError:
+            pass
+
+    combined_text = f"{title}\n{body_sample}"
+    suspected_login_wall = bool(
+        _LOGIN_URL_RE.search(final_url)
+        or (has_password and text_length < 2500)
+        or (_LOGIN_TEXT_RE.search(combined_text) and text_length < 800)
+    )
+    suspected_bot_challenge = bool(
+        (main_status in (403, 429, 503))
+        or has_challenge_dom
+        or _BOT_CHALLENGE_RE.search(combined_text)
+    )
+    empty_or_skeleton = bool(final_url != "about:blank" and text_length < 80)
+
+    warnings: list[str] = []
+    if main_status is not None and main_status >= 400:
+        warnings.append(f"主文档返回 HTTP {main_status}")
+    if redirected_from:
+        warnings.append(f"页面发生跳转：{redirected_from} → {final_url}")
+    if suspected_bot_challenge:
+        warnings.append("检测到疑似人机验证/反爬挑战页面（如 403/429/验证码/Cloudflare）")
+    if suspected_login_wall:
+        warnings.append("页面疑似为登录页或触发了登录墙（可能需要登录态或 control.human_checkpoint）")
+    if empty_or_skeleton and not suspected_bot_challenge:
+        warnings.append("页面可见正文极少（<80字符），可能处于骨架屏加载、CSR 未完成或内容被拦截")
+
+    recent_console = list(console_errors or [])
+    return {
+        "httpStatus": main_status,
+        "finalUrl": final_url,
+        "redirectedFrom": redirected_from,
+        "textLength": text_length,
+        "hasPasswordInput": has_password,
+        "suspectedLoginWall": suspected_login_wall,
+        "suspectedBotChallenge": suspected_bot_challenge,
+        "emptyOrSkeleton": empty_or_skeleton,
+        "consoleErrorCount": len(recent_console),
+        "consoleErrors": recent_console[-3:],
+        "warnings": warnings,
+    }

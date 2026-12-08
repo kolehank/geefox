@@ -24,6 +24,7 @@ declare global {
       migrateDataDirectory?: (id: string) => Promise<{ dataDir: string; warning?: string } | { error: string }>;
       chooseBrowserExecutable?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
       chooseBrowserProfileDirectory?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
+      openExtensionFolder?: () => Promise<{ ok: true; path: string } | { error: string }>;
       openExternalUrl?: (url: string) => Promise<{ ok: true } | { error: string }>;
       getUpdateRuntime?: () => Promise<{
         version: string;

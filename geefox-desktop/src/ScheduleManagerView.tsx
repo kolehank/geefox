@@ -328,7 +328,7 @@ export function ScheduleManagerView({
                       <div className="text-[11px] text-[var(--muted)] mt-0.5 flex items-center gap-1.5 flex-wrap">
                         <span>{sch.ruleName}</span>
                         <span>·</span>
-                        <span>{sch.runtimeName || t("默认环境")}</span>
+                        <span>{sch.runtimeName ? translateRuntimeMessage(sch.runtimeName) : t("默认环境")}</span>
                         {sch.proxyMode && sch.proxyMode !== "inherit" && (
                           <span className="desktop-badge desktop-badge-neutral">
                             {sch.proxyName || sch.proxyMode}

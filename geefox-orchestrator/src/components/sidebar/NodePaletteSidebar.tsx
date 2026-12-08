@@ -27,6 +27,10 @@ import { localizeCategory, localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 
 type LibraryTab = "nodes" | "vars" | "templates";
 
+function renderInlineCode(text: string) {
+  return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : <span key={i}>{part}</span>));
+}
+
 function nodeSize(type: string, node?: GFlowNode) {
   const container = NODE_SPEC_MAP[type]?.isContainer;
   return { width: node?.width ?? (container ? 480 : 264), height: node?.height ?? (container ? 240 : 136) };
@@ -50,6 +54,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
   const { t, locale, translateRuntimeMessage } = useI18n();
   const [tab, setTab] = useState<"nodes" | "vars" | "templates">("nodes");
   const [search, setSearch] = useState("");
+  const [templateSearch, setTemplateSearch] = useState("");
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const searchInput = useRef<React.ComponentRef<typeof Input>>(null);
@@ -145,6 +150,25 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
       })
       .filter((g) => g.nodes.length > 0);
   }, [search, quickDrop, catalog, onlyAvailable, locale]);
+
+  const filteredTemplates = useMemo(() => {
+    const terms = templateSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return BUILTIN_TEMPLATES;
+    return BUILTIN_TEMPLATES.filter((tpl) => {
+      const content = [
+        tpl.shortLabel,
+        tpl.title,
+        tpl.pattern,
+        tpl.badge,
+        tpl.description,
+        ...tpl.realWorldScenarios,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return terms.every((term) => content.includes(term));
+    });
+  }, [templateSearch]);
 
   const removeSelected = async () => {
     if (!remove) return;
@@ -455,32 +479,92 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
           </section>
         </div>
       )}
-      {/* Tab 3: Starter Templates */}
+      {/* Tab 3: Unified Starter Templates */}
       {tab === "templates" && !quickDrop && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-          <div className="text-[11px] text-slate-400">
-            {t("点击任意模板一键载入画布并直接点击顶部「运行调试」体验：")}
+        <div className="library-templates">
+          <div className="library-search-area">
+            <Input
+              className="library-search-control"
+              prefix={<Search size={15} aria-hidden="true" />}
+              allowClear
+              value={templateSearch}
+              onChange={setTemplateSearch}
+              aria-label={t("搜索模板")}
+              placeholder={t("搜索模板名称、场景或标识")}
+            />
           </div>
-          {BUILTIN_TEMPLATES.map((tpl) => (
-            <div
-              key={tpl.key}
-              onClick={() => loadWorkflow(copyWorkflow(tpl.workflow))}
-              className="group cursor-pointer rounded-xl border border-slate-800 bg-slate-950/60 p-3 hover:border-blue-500/60 hover:bg-slate-900 transition"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-100 group-hover:text-blue-300">
-                  {tpl.title}
-                </span>
-                <span className="shrink-0 rounded-full bg-blue-500/15 px-2 py-0.5 text-[10px] text-blue-300 border border-blue-500/30">
-                  {tpl.badge}
-                </span>
+          <p className="library-template-hint">
+            {t("与 AI 副驾驶共用同一套标准编排模板：点击载入画布后，按目标网站替换网址与选择器即可。")}
+          </p>
+          <div className="library-template-list">
+            {!filteredTemplates.length && (
+              <div className="library-empty">
+                <Search size={22} />
+                <strong>{t("没有匹配的模板")}</strong>
+                <span>{t("试试「详情」「翻页」「接口」「表格」或模板标识。")}</span>
               </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{tpl.description}</p>
-              <div className="mt-2 flex items-center gap-1 text-[10px] text-blue-400 font-medium">
-                <Sparkles className="h-3 w-3" /> {t("载入此流程 ({count} 个节点)", { count: tpl.workflow.nodes.length })}
-              </div>
-            </div>
-          ))}
+            )}
+            {filteredTemplates.map((tpl) => (
+              <article key={tpl.key} className="library-template-card">
+                <button
+                  type="button"
+                  disabled={editingLocked}
+                  onClick={() => {
+                    if (!editingLocked) loadWorkflow(copyWorkflow(tpl.workflow));
+                  }}
+                  className="library-template-main"
+                  title={tpl.title}
+                >
+                  <div className="library-template-head">
+                    <strong>{tpl.shortLabel}</strong>
+                    <span className="library-template-badge">{tpl.badge}</span>
+                  </div>
+                  <p className="library-template-desc">{renderInlineCode(tpl.description)}</p>
+                  {tpl.realWorldScenarios[0] && (
+                    <p className="library-template-scenario">
+                      {renderInlineCode(t("场景：{scenario}", { scenario: tpl.realWorldScenarios[0] }))}
+                    </p>
+                  )}
+                  <div className="library-template-footer">
+                    <span className="library-template-action">
+                      <Sparkles size={12} aria-hidden="true" />
+                      {t("载入此流程 ({count} 个节点)", { count: tpl.nodeCount })}
+                    </span>
+                    <code className="library-template-key">{tpl.pattern}</code>
+                  </div>
+                </button>
+                <details className="library-template-details">
+                  <summary>{t("适配步骤与常见坑")}</summary>
+                  {tpl.realWorldScenarios.length > 1 && (
+                    <section>
+                      <h4>{t("典型场景")}</h4>
+                      <ul>
+                        {tpl.realWorldScenarios.map((s) => (
+                          <li key={s}>{renderInlineCode(s)}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  <section>
+                    <h4>{t("适配步骤")}</h4>
+                    <ol>
+                      {tpl.adaptationChecklist.map((s) => (
+                        <li key={s}>{renderInlineCode(s)}</li>
+                      ))}
+                    </ol>
+                  </section>
+                  <section>
+                    <h4>{t("常见坑")}</h4>
+                    <ul>
+                      {tpl.pitfalls.map((s) => (
+                        <li key={s}>{renderInlineCode(s)}</li>
+                      ))}
+                    </ul>
+                  </section>
+                </details>
+              </article>
+            ))}
+          </div>
         </div>
       )}
       {remove && <Modal visible title={t("移除「{label}」", { label: localizeNodeSpec(remove, locale).label })} className="workbench-modal"

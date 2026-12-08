@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeeFox</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="gf-card">
+    <header class="gf-header">
+      <div class="gf-brand">
+        <img src="icons/icon.png" alt="GeeFox" width="24" height="24" />
+        <div>
+          <h1>GeeFox</h1>
+          <p id="gf-subtitle" data-i18n="popupSubtitleDefault">连接本机浏览器</p>
+        </div>
+      </div>
+      <span id="gf-pill" class="gf-pill" data-state="offline" data-i18n="statusOffline">未连接</span>
+    </header>
+
+    <section class="gf-status-box">
+      <div class="gf-row">
+        <span data-i18n="labelChannel">连接通道</span>
+        <strong id="gf-channel" data-i18n="channelWaitingWake">等待 GeeFox 唤醒</strong>
+      </div>
+      <div class="gf-row">
+        <span data-i18n="labelManagedTabs">受控标签页</span>
+        <strong id="gf-tabs" data-i18n="managedTabsCount" data-i18n-args="0">0 个</strong>
+      </div>
+      <div class="gf-row" id="gf-auth-row" hidden>
+        <span data-i18n="labelAuthorizedTab">已授权当前页</span>
+        <strong id="gf-auth-title">—</strong>
+      </div>
+    </section>
+
+    <p class="gf-note" data-i18n="popupNote">
+      仅操作 GeeFox 新建或您手动授权的标签页，不触碰日常浏览与隐私标签页。在 GeeFox Desktop 点击「一键配对」即可自动连接，无需手动配置。
+    </p>
+
+    <div class="gf-actions">
+      <button id="btn-auth" type="button" class="gf-btn gf-btn-secondary" data-i18n="btnAuthorizeTab">授权接管当前标签页</button>
+      <button id="btn-action" type="button" class="gf-btn gf-btn-primary" data-i18n="btnReconnect">尝试重连桌面端</button>
+    </div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

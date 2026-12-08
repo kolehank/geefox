@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from typing import Any, Callable, Literal
@@ -40,14 +41,15 @@ for src_dir in (
     if src_dir.exists() and str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 import uvicorn
 
 from backend.cloakbrowser_installer import CloakBrowserInstaller
+from backend.extension_bridge import ExtensionBridgeHub, _resolve_wake_lang
 from backend.runtime_providers import (
     DesktopBrowserPool,
     DesktopChromiumProvider,
@@ -115,10 +117,23 @@ class RuntimeUpdateRequest(BaseModel):
     headless: bool | None = None
     proxyUrl: str | None = None
     fingerprintConfig: dict[str, Any] | None = None
+    extensionConfig: dict[str, Any] | None = None
 
 
 class RuntimeProbeRequest(BaseModel):
     liveLaunch: bool = False
+
+
+class ExtensionPairRequest(BaseModel):
+    targetBrowser: Literal["auto", "chrome", "edge"] | None = None
+    profileDirectory: str | None = None
+    executablePath: str | None = None
+    runtimeId: str | None = None
+    lang: str | None = None
+
+
+class ExtensionDisconnectRequest(BaseModel):
+    closeOwned: bool = False
 
 
 class SchedulerSettingsPatch(BaseModel):
@@ -425,7 +440,12 @@ def _make_proxy_context(
 _editor_run = ContextVar("desktop_editor_run", default=False)
 
 
-def bind_editor_runtime(hub: SessionHub, store: DesktopStore, browsers: DesktopBrowserPool) -> None:
+def bind_editor_runtime(
+    hub: SessionHub,
+    store: DesktopStore,
+    browsers: DesktopBrowserPool,
+    extension_hub: ExtensionBridgeHub | None = None,
+) -> None:
     use_session = hub.use
 
     @asynccontextmanager
@@ -437,12 +457,18 @@ def bind_editor_runtime(hub: SessionHub, store: DesktopStore, browsers: DesktopB
             sid = captured.session_id
             session = hub.sessions[sid]
             if _editor_run.get():
-                selected = create_provider_from_profile(store.get_runtime(), pool=browsers, data_dir=store.data_dir)
+                selected = create_provider_from_profile(
+                    store.get_runtime(),
+                    pool=browsers,
+                    data_dir=store.data_dir,
+                    extension_hub=extension_hub,
+                )
                 selected.validate()
-                if not isinstance(session.provider, DesktopChromiumProvider) or not session.provider.can_reuse_for(selected):
+                selected_headless = bool(getattr(selected, "headless", False))
+                if type(session.provider) is not type(selected) or not session.provider.can_reuse_for(selected):
                     old_generation = session.generation
                     await session.close()
-                    renewed = BrowserSession(session_id=sid, provider=selected, headless=selected.headless, artifact_dir=hub.artifact_dir)
+                    renewed = BrowserSession(session_id=sid, provider=selected, headless=selected_headless, artifact_dir=hub.artifact_dir)
                     # Queued HTTP operations still hold the old object, but must serialize with this new session.
                     renewed.execution_lock = session.execution_lock
                     hub.sessions[sid] = session = renewed
@@ -450,7 +476,7 @@ def bind_editor_runtime(hub: SessionHub, store: DesktopStore, browsers: DesktopB
                     hub.step_histories.pop(sid, None)
                     hub.activity[sid].debug_until = 0
                     await hub.broadcast(sid, {"event": "browser.reclaimed", "sessionId": sid, "generation": old_generation})
-                session.headless = selected.headless
+                session.headless = selected_headless
             yield session
 
     hub.use = use
@@ -491,6 +517,7 @@ async def execute_desktop_task(
     execution: TaskExecution, store: DesktopStore, hub: SessionHub,
     registry: NodeRegistry, browsers: DesktopBrowserPool,
     node_manager: Any = None,
+    extension_hub: ExtensionBridgeHub | None = None,
 ) -> None:
     record = execution.record
     run_id = record["runId"]
@@ -501,7 +528,12 @@ async def execute_desktop_task(
         runtime = {**runtime, "headless": execution.request["headless"]}
     workflow_snapshot = record["workflowSnapshot"]
     workflow = GFlowWorkflow.model_validate(workflow_snapshot)
-    provider = create_provider_from_profile(runtime, pool=browsers, data_dir=store.data_dir)
+    provider = create_provider_from_profile(
+        runtime,
+        pool=browsers,
+        data_dir=store.data_dir,
+        extension_hub=extension_hub,
+    )
     provider.validate()
     enabled_nodes = {node.id for node in workflow.nodes if not node.disabled}
     total_steps = len(enabled_nodes)
@@ -694,21 +726,37 @@ def create_desktop_router(
     node_manager: Any = None,
     updater_service: DesktopUpdaterService | None = None,
     geoip_manager: GeoIpDbManager | None = None,
+    extension_hub: ExtensionBridgeHub | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
     installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
     updater = updater_service if updater_service is not None else DesktopUpdaterService(store.data_dir)
     geoip_mgr = geoip_manager if geoip_manager is not None else GeoIpDbManager(store.data_dir)
+    ext_hub = extension_hub if extension_hub is not None else ExtensionBridgeHub(store=store)
 
     @router.get("/health")
-    async def desktop_health(request: Request) -> dict[str, str]:
-        health = {"status": "ok", "service": "dscrawler-desktop"}
+    async def desktop_health(request: Request) -> dict[str, Any]:
+        health: dict[str, Any] = {"status": "ok", "service": "dscrawler-desktop"}
         challenge = request.headers.get("X-Dscrawler-Desktop-Challenge")
         if challenge is not None:
             token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN")
             if not token or len(challenge) != 32:
                 raise HTTPException(status_code=403)
             health["proof"] = digest(token.encode(), f"dscrawler-desktop:{challenge}".encode(), "sha256").hex()
+        try:
+            active_rt = store.get_runtime()
+            ext_cfg = active_rt.get("extensionConfig") if isinstance(active_rt.get("extensionConfig"), dict) else {}
+            target_browser = str(ext_cfg.get("targetBrowser") or "auto")
+            is_ext = active_rt.get("kind") == "extension-bridge"
+            health["activeRuntime"] = {
+                "id": active_rt.get("id"),
+                "name": active_rt.get("name"),
+                "kind": active_rt.get("kind"),
+                "extensionConnected": bool(ext_hub.pick_client(target_browser) is not None) if is_ext else False,
+                "targetBrowser": target_browser if is_ext else None,
+            }
+        except Exception:
+            pass
         return health
 
     def _enrich_task_page(page_data: dict[str, Any]) -> dict[str, Any]:
@@ -1258,7 +1306,12 @@ def create_desktop_router(
     async def probe_single_runtime(runtime_id: str, req: RuntimeProbeRequest | None = None) -> dict[str, Any]:
         try:
             await asyncio.to_thread(store.refresh_browser_installations)
-            return await store.probe_runtime(runtime_id, live_launch=bool(req and req.liveLaunch), pool=browsers)
+            return await store.probe_runtime(
+                runtime_id,
+                live_launch=bool(req and req.liveLaunch),
+                pool=browsers,
+                extension_hub=ext_hub,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到指定的运行环境。") from exc
 
@@ -1267,8 +1320,97 @@ def create_desktop_router(
         live_launch = True if req is None else bool(req.liveLaunch)
         await asyncio.to_thread(store.refresh_browser_installations)
         runtimes = store.list_runtimes()
-        await asyncio.gather(*(store.probe_runtime(rt["id"], live_launch=live_launch, pool=browsers) for rt in runtimes))
+
+        async def _probe_one(rt: dict[str, Any]) -> None:
+            use_live = live_launch
+            if rt.get("kind") == "extension-bridge" and use_live:
+                ext_cfg = rt.get("extensionConfig") if isinstance(rt.get("extensionConfig"), dict) else {}
+                if ext_hub.pick_client(str(ext_cfg.get("targetBrowser") or "auto")) is None:
+                    use_live = False
+            await store.probe_runtime(rt["id"], live_launch=use_live, pool=browsers, extension_hub=ext_hub)
+
+        await asyncio.gather(*(_probe_one(rt) for rt in runtimes))
         return {"runtimes": store.list_runtimes()}
+
+    @router.websocket("/ws/extension")
+    async def extension_bridge_ws(websocket: WebSocket) -> None:
+        await ext_hub.handle_websocket(websocket)
+
+    @router.get("/extension/wake", response_class=HTMLResponse)
+    async def extension_wake_page(
+        request: Request,
+        token: str = "",
+        runtimeId: str = "rt_extension_bridge",
+        lang: str = "",
+    ) -> HTMLResponse:
+        if request.url.port:
+            ext_hub.set_listen_port(request.url.port)
+        port = request.url.port or ext_hub.listen_port or 8765
+        effective_lang = _resolve_wake_lang(lang, request.headers.get("accept-language"))
+        return HTMLResponse(
+            ext_hub.render_wake_html(
+                wake_token=token,
+                port=port,
+                runtime_id=runtimeId or "rt_extension_bridge",
+                lang=effective_lang,
+            )
+        )
+
+    @router.get("/extension/status")
+    async def extension_bridge_status(request: Request) -> dict[str, Any]:
+        if ext_hub.listen_port is None and request.url.port:
+            ext_hub.set_listen_port(request.url.port)
+        return ext_hub.status_snapshot()
+
+    @router.post("/extension/pair")
+    async def pair_extension(request: Request, req: ExtensionPairRequest | None = None) -> dict[str, Any]:
+        if ext_hub.listen_port is None and request.url.port:
+            ext_hub.set_listen_port(request.url.port)
+        rt_id = req.runtimeId if req and req.runtimeId else "rt_extension_bridge"
+        rt_cfg: dict[str, Any] = {}
+        exe_path = ""
+        try:
+            rt = store.get_runtime(rt_id)
+            if isinstance(rt.get("extensionConfig"), dict):
+                rt_cfg = rt["extensionConfig"]
+            exe_path = str(rt.get("executablePath") or "").strip()
+        except KeyError:
+            pass
+        target_browser = req.targetBrowser if (req and req.targetBrowser is not None) else str(rt_cfg.get("targetBrowser") or "auto")
+        profile_dir = req.profileDirectory if (req and req.profileDirectory is not None) else str(rt_cfg.get("profileDirectory") or "")
+        executable = req.executablePath if (req and req.executablePath is not None) else (exe_path or None)
+        try:
+            return await ext_hub.trigger_one_click_pair(
+                target_browser=target_browser,
+                profile_directory=profile_dir,
+                executable_path=executable,
+                runtime_id=rt_id,
+                port_override=ext_hub.listen_port or request.url.port,
+                lang=req.lang if req else None,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/extension/open-folder")
+    async def open_extension_folder() -> dict[str, Any]:
+        target = ext_hub.extension_dir
+        if not target.is_dir():
+            raise HTTPException(status_code=404, detail="找不到内置扩展目录。")
+        try:
+            if sys.platform == "win32" and hasattr(os, "startfile"):
+                os.startfile(str(target))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target)])
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"打开扩展目录失败: {exc}") from exc
+        return {"ok": True, "path": str(target)}
+
+    @router.post("/extension/disconnect")
+    async def disconnect_extension_tabs(req: ExtensionDisconnectRequest | None = None) -> dict[str, Any]:
+        await ext_hub.disconnect_all(close_owned=bool(req and req.closeOwned))
+        return {"ok": True}
 
     def _require_cloak_runtime(runtime_id: str) -> None:
         if runtime_id != "rt_cloakbrowser":
@@ -1960,6 +2102,7 @@ def create_desktop_app(
     agent_url: str | None = None,
     report_boot_stage: Callable[[str], None] | None = None,
     agent_status_file: Path | None = None,
+    listen_port: int | None = None,
 ) -> FastAPI:
     resolved_data = Path(data_dir or (DESKTOP_ROOT / "data")).resolve()
     resolved_dist = Path(dist_dir or (DESKTOP_ROOT / "dist-web")).resolve()
@@ -1973,6 +2116,8 @@ def create_desktop_app(
         report_boot_stage("actuator")
     cleanup_stale_ephemeral_profiles(resolved_data)
     browsers = DesktopBrowserPool()
+    extension_hub = ExtensionBridgeHub(store=store)
+    extension_hub.set_listen_port(listen_port)
     cloak_installer = CloakBrowserInstaller()
     updater_service = DesktopUpdaterService(resolved_data)
     geoip_manager = GeoIpDbManager(resolved_data)
@@ -1991,7 +2136,7 @@ def create_desktop_app(
         proxy_context_factory=lambda override=None: _make_proxy_context(store, override),
     )
     hub: SessionHub = core_app.state.hub
-    bind_editor_runtime(hub, store, browsers)
+    bind_editor_runtime(hub, store, browsers, extension_hub=extension_hub)
     registry = core_app.state.registry
     node_manager = core_app.state.node_manager
 
@@ -2017,14 +2162,30 @@ def create_desktop_app(
         }
 
     node_manager.set_runtime_status_provider(_runtime_status_for_node_manager)
-    queue = DesktopTaskQueue(store, lambda execution: execute_desktop_task(execution, store, hub, registry, browsers, node_manager=node_manager))
+    queue = DesktopTaskQueue(
+        store,
+        lambda execution: execute_desktop_task(
+            execution,
+            store,
+            hub,
+            registry,
+            browsers,
+            node_manager=node_manager,
+            extension_hub=extension_hub,
+        ),
+    )
     scheduler = DesktopScheduler(store, queue, browsers)
     core_lifespan = core_app.router.lifespan_context
 
     @asynccontextmanager
     async def desktop_lifespan(app: FastAPI):
         with own_task_queue(store.data_dir):
-            bind_desktop_runtime_hook(store.get_runtime, browsers, data_dir=store.data_dir)
+            unbind_runtime_hook = bind_desktop_runtime_hook(
+                store.get_runtime,
+                browsers,
+                data_dir=store.data_dir,
+                extension_hub=extension_hub,
+            )
             store.recover_interrupted_tasks()
             async with core_lifespan(app):
                 queue.start()
@@ -2032,11 +2193,13 @@ def create_desktop_app(
                 try:
                     yield
                 finally:
+                    unbind_runtime_hook()
                     cloak_installer.cancel()
                     geoip_manager.cancel()
                     await updater_service.cancel_download()
                     await scheduler.close()
                     await queue.close()
+                    await extension_hub.close_all()
                     await browsers.close_all()
 
     core_app.router.lifespan_context = desktop_lifespan
@@ -2049,10 +2212,12 @@ def create_desktop_app(
         node_manager=node_manager,
         updater_service=updater_service,
         geoip_manager=geoip_manager,
+        extension_hub=extension_hub,
     )
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store
     core_app.state.desktop_scheduler = scheduler
+    core_app.state.extension_hub = extension_hub
 
     # Discover the owned Agent's bound port; do not forward requests to an unrelated listener.
     @core_app.api_route("/api/agent/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -2114,6 +2279,11 @@ def create_desktop_app(
     # ASGI path rewrite middleware so `/api/actuator/...` and `/ws/actuator/...` map directly to core_app routes
     inner_asgi = core_app.router
 
+    _EDITOR_SESSION_ACTIONS = frozenset({
+        "step", "recon", "inspect-dom", "inspect-api", "test-locator",
+        "interact", "screenshot", "picker", "element-info", "replay", "run", "proxy",
+    })
+
     class PathRewriteMiddleware:
         def __init__(self, app_inner):
             self.app_inner = app_inner
@@ -2130,9 +2300,13 @@ def create_desktop_app(
                 elif path.startswith("/ws/actuator/"):
                     scope = dict(scope)
                     scope["path"] = "/ws/" + path[len("/ws/actuator/"):]
-                if scope["type"] == "http" and scope.get("method") == "POST" and (
-                    scope["path"] == "/runs/stream"
-                    or (scope["path"].startswith("/sessions/") and scope["path"].endswith("/step"))
+                rewritten = scope.get("path", "")
+                if scope["type"] == "http" and scope.get("method") in ("POST", "PUT") and (
+                    rewritten == "/runs/stream"
+                    or (
+                        rewritten.startswith("/sessions/")
+                        and rewritten.rstrip("/").rsplit("/", 1)[-1] in _EDITOR_SESSION_ACTIONS
+                    )
                 ):
                     token = _editor_run.set(True)
                     try:
@@ -2182,6 +2356,7 @@ def main() -> None:
             dist_dir=args.dist_dir,
             report_boot_stage=report,
             agent_status_file=Path(status_file + ".agent") if status_file else None,
+            listen_port=port,
         )
         server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=port, log_level="info", timeout_graceful_shutdown=3))
         app.state.request_shutdown = lambda: setattr(server, "should_exit", True)

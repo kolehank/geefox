@@ -69,10 +69,10 @@ def test_desktop_providers_and_api(tmp_path: Path) -> None:
         assert data["status"] == "ok"
         assert data["tasks"] == []
         assert all(rule["lastRunStatus"] == "idle" for rule in data["rules"])
-        assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境"]
-        assert [r["tag"] for r in data["runtimes"]] == ["默认推荐", "默认推荐", "指纹浏览器"]
+        assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境", "GeeFox 插件连接"]
+        assert [r["tag"] for r in data["runtimes"]] == ["默认推荐", "默认推荐", "指纹浏览器", "真实浏览器"]
         assert [r["features"] for r in data["runtimes"]] == [
-            ["本地启动", "CDP连接"], ["本地启动", "CDP连接"], ["本地启动", "CDP连接", "随机指纹"],
+            ["本地启动", "CDP连接"], ["本地启动", "CDP连接"], ["本地启动", "CDP连接", "随机指纹"], ["一键配对", "真实登录态", "零端口冲突"],
         ]
         assert data["runtimes"][2]["summary"] == "CloakBrowser 是一款开源的指纹浏览器，可以随机/自定义指纹，适用于反爬对抗。"
         assert data["activeRuntime"]["id"] == select_default_runtime_id(discover_local_browsers())
@@ -168,7 +168,8 @@ def test_boot_detects_browser_binaries_and_preserves_saved_paths(tmp_path, monke
     app = create_desktop_app(data_dir=store.data_dir, report_boot_stage=stages.append)
     assert stages == ["database", "browsers", "actuator"]
     with TestClient(app) as client:
-        edge_info, chrome_info, cloak_info = client.get("/desktop/bootstrap").json()["runtimes"]
+        edge_info, chrome_info, cloak_info, ext_info = client.get("/desktop/bootstrap").json()["runtimes"]
+        assert ext_info["id"] == "rt_extension_bridge"
         assert chrome_info["executablePath"] == str(old_chrome)
         assert chrome_info["installation"] == {
             "installed": True, "executablePath": str(chrome), "configuredPathMissing": True, "packageInstalled": False,
@@ -568,7 +569,7 @@ def test_existing_runtime_data_migration(tmp_path) -> None:
         ))
     database.close()
     new = DesktopStore(tmp_path)
-    assert [r["id"] for r in new.list_runtimes()] == ["rt_local_edge", "rt_local_chrome", "rt_cloakbrowser"]
+    assert [r["id"] for r in new.list_runtimes()] == ["rt_local_edge", "rt_local_chrome", "rt_cloakbrowser", "rt_extension_bridge"]
     assert new.get_runtime("rt_local_chrome")["connectionMode"] == "launch"
     assert new.get_runtime("rt_local_chrome")["probe"] == {}
     assert new.get_runtime("rt_local_edge")["connectionMode"] == "local-cdp"
@@ -842,7 +843,8 @@ def test_runtime_default_headless_and_unchanged_save_preserves_probe(tmp_path: P
     store = app.state.desktop_store
     with TestClient(app) as client:
         boot = client.get("/desktop/bootstrap").json()
-        assert all(rt["headless"] is True for rt in boot["runtimes"])
+        assert all(rt["headless"] is True for rt in boot["runtimes"] if rt["kind"] != "extension-bridge")
+        assert next(rt for rt in boot["runtimes"] if rt["kind"] == "extension-bridge")["headless"] is False
 
         probe_payload = {
             "status": "online",

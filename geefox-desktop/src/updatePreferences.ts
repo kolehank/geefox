@@ -131,7 +131,7 @@ export function compareVersions(a: string, b: string): number {
 
 export function getFallbackUpdateRuntime(): DesktopUpdateRuntimeInfo {
   return {
-    version: "0.0.4",
+    version: "0.0.5",
     platform: typeof window !== "undefined" && window.dsCrawlerDesktop?.platform ? window.dsCrawlerDesktop.platform : "win32",
     arch: "x64",
     targetKey: "win32-x64",
