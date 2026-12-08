@@ -3,12 +3,12 @@ import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   root: fileURLToPath(new URL('./docs', import.meta.url)),
-  siteOrigin: 'https://geefox.org',
-  title: 'GeeFox',
-  description: 'GeeFox 是面向 Agent 时代的可视化网页采集工作台。用画布编排流程，试跑调试，按计划运行并管理结构化数据。',
-  icon: '/media/geefox.ico',
-  logo: '/media/geefox.png',
-  logoText: 'GeeFox',
+  siteOrigin: 'https://daoshengtech.com',
+  title: 'DsCrawler',
+  description: 'DsCrawler 是面向 Agent 时代的可视化网页采集工作台。用画布编排流程，试跑调试，按计划运行并管理结构化数据。',
+  icon: '/media/dscrawler.ico',
+  logo: '/media/dscrawler.png',
+  logoText: 'DsCrawler',
   lang: 'zh',
   themeConfig: {
     darkMode: 'auto',
@@ -23,7 +23,7 @@ export default defineConfig({
           text: '使用指南',
           items: [
             { text: '快速开始', link: '/guide/' },
-            { text: 'GeeFox Agent', link: '/guide/agent' },
+            { text: 'DsCrawler Agent', link: '/guide/agent' },
             { text: '编排与调试', link: '/guide/workflows' },
             { text: '计划任务', link: '/guide/scheduling' },
             { text: '数据管理', link: '/guide/data' },

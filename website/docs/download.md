@@ -1,9 +1,9 @@
 ---
-title: 下载 GeeFox Desktop
-description: 从 GeeFox 的官方 GitHub Releases 获取适合 Windows、macOS 或 Linux 的桌面安装包。
+title: 下载 DsCrawler Desktop
+description: 从 DsCrawler 的官方 GitHub Releases 获取适合 Windows、macOS 或 Linux 的桌面安装包。
 ---
 
-# 下载 GeeFox Desktop
+# 下载 DsCrawler Desktop
 
 前往 [GitHub Releases](https://github.com/gee-fox/geefox/releases)，打开最新发布的 **Assets**，按操作系统和芯片选择安装包。
 

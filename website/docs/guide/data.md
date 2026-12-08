@@ -1,6 +1,6 @@
 ---
 title: 数据管理
-description: 在 GeeFox 数据中心查看、导出采集记录和追踪外部投递回执。
+description: 在 DsCrawler 数据中心查看、导出采集记录和追踪外部投递回执。
 ---
 
 # 数据管理

@@ -18,7 +18,7 @@ type Feature = {
 
 const creation: Feature[] = [
   {
-    title: 'GeeFox Agent',
+    title: 'DsCrawler Agent',
     icon: Bot,
     description: '用自然语言说明采集范围、所需字段和输出目标，让 Agent 起草一份能继续编辑的节点图。',
     capabilities: ['兼容 OpenAI 格式的模型接口', '按流程隔离对话', '样本验收与计划建议'],
@@ -95,14 +95,14 @@ const dataAndExtensions: Feature[] = [
 
 function HeroArt() {
   return (
-    <div className="gf-hero-art" role="img" aria-label="GeeFox 将网页、计划任务和结构化数据连接起来">
+    <div className="gf-hero-art" role="img" aria-label="DsCrawler 将网页、计划任务和结构化数据连接起来">
       <span className="gf-art-grid" />
       <span className="gf-art-wire gf-wire-input" />
       <span className="gf-art-wire gf-wire-schedule" />
       <span className="gf-art-wire gf-wire-output" />
       <span className="gf-art-tile gf-art-input"><Globe2 size={21} /> 网页</span>
       <span className="gf-art-tile gf-art-schedule"><CalendarClock size={21} /> 计划任务</span>
-      <span className="gf-art-fox"><img src="/media/geefox.png" width="94" height="94" alt="" /></span>
+      <span className="gf-art-fox"><img src="/media/dscrawler.png" width="94" height="94" alt="" /></span>
       <span className="gf-art-tile gf-art-output"><Database size={21} /> 结构化数据</span>
     </div>
   );
@@ -150,7 +150,7 @@ function AuthorVisual() {
   return (
     <div className="gf-author-visual">
       <div className="gf-visual-prompt">
-        <strong><Bot size={20} aria-hidden="true" /> GeeFox Agent</strong>
+        <strong><Bot size={20} aria-hidden="true" /> DsCrawler Agent</strong>
         <p>帮我采集列表里的标题和链接。</p>
       </div>
       <div className="gf-visual-chain">
@@ -195,12 +195,12 @@ function DataVisual() {
 export function HomeLayout() {
   return (
     <div className="gf-home">
-      <section className="gf-hero" aria-labelledby="geefox-title">
+      <section className="gf-hero" aria-labelledby="dscrawler-title">
         <div className="gf-wrap gf-hero-inner">
           <div className="gf-intro">
-            <p className="gf-product-name">GeeFox Desktop</p>
-            <h1 id="geefox-title">在画布上搭建<br /><span>网页采集流程</span></h1>
-            <p className="gf-lead">和 GeeFox Agent 一起编排，试跑验证后定时执行。采集结果可在数据中心查看、导出或投递。</p>
+            <p className="gf-product-name">DsCrawler Desktop</p>
+            <h1 id="dscrawler-title">在画布上搭建<br /><span>网页采集流程</span></h1>
+            <p className="gf-lead">和 DsCrawler Agent 一起编排，试跑验证后定时执行。采集结果可在数据中心查看、导出或投递。</p>
             <div className="gf-actions">
               <a className="gf-button gf-button-primary" href="/download"><Download size={18} aria-hidden="true" /> 下载</a>
               <a className="gf-button gf-button-secondary" href="/guide/"><BookOpen size={18} aria-hidden="true" /> 文档</a>
@@ -210,19 +210,19 @@ export function HomeLayout() {
         </div>
       </section>
 
-      <section className="gf-wrap gf-demo-section" id="workflow" aria-labelledby="geefox-workflow">
-        <div className="gf-section-intro"><h2 id="geefox-workflow">看一次采集如何执行</h2><p>从打开首页到输出榜单。点选任意节点，查看当步的配置与结果。</p></div>
+      <section className="gf-wrap gf-demo-section" id="workflow" aria-labelledby="dscrawler-workflow">
+        <div className="gf-section-intro"><h2 id="dscrawler-workflow">看一次采集如何执行</h2><p>从打开首页到输出榜单。点选任意节点，查看当步的配置与结果。</p></div>
         <FlowDemo />
       </section>
 
       <div id="product-features">
-        <FeatureStory id="geefox-creation" variant="author" title="从描述到可验证的流程" description="在同一个工作台搭建节点、检查样本和定位问题。" features={creation}>
+        <FeatureStory id="dscrawler-creation" variant="author" title="从描述到可验证的流程" description="在同一个工作台搭建节点、检查样本和定位问题。" features={creation}>
           <AuthorVisual />
         </FeatureStory>
-        <FeatureStory id="geefox-operations" variant="run" title="让流程按计划运行" description="浏览器、网络、任务记录与调度规则都从桌面端管理。" features={operations}>
+        <FeatureStory id="dscrawler-operations" variant="run" title="让流程按计划运行" description="浏览器、网络、任务记录与调度规则都从桌面端管理。" features={operations}>
           <ScheduleVisual />
         </FeatureStory>
-        <FeatureStory id="geefox-data" variant="data" title="交付数据，复用流程" description="核对结构化输出，然后导出、投递或封装常用步骤。" features={dataAndExtensions}>
+        <FeatureStory id="dscrawler-data" variant="data" title="交付数据，复用流程" description="核对结构化输出，然后导出、投递或封装常用步骤。" features={dataAndExtensions}>
           <DataVisual />
         </FeatureStory>
       </div>
@@ -230,7 +230,7 @@ export function HomeLayout() {
       <footer className="gf-footer">
         <div className="gf-wrap gf-footer-inner">
           <a className="gf-footer-brand" href="/">
-            <img src="/media/geefox.png" width="26" height="26" alt="" /> GeeFox
+            <img src="/media/dscrawler.png" width="26" height="26" alt="" /> DsCrawler
           </a>
           <nav aria-label="页脚导航">
             <a href="/guide/">使用文档</a>

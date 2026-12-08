@@ -1,6 +1,6 @@
 ---
 title: 计划任务
-description: 为已验证的 GeeFox 流程配置执行周期，并在任务中心查看运行记录。
+description: 为已验证的 DsCrawler 流程配置执行周期，并在任务中心查看运行记录。
 ---
 
 # 计划任务

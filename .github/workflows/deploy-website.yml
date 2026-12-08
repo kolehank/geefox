@@ -1,4 +1,4 @@
-name: Deploy GeeFox Website
+name: Deploy DsCrawler Website
 
 on:
   push:

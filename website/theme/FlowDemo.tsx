@@ -147,11 +147,11 @@ export function FlowDemo() {
   }
 
   return (
-    <section className="gf-demo" ref={demoRef} aria-labelledby="geefox-demo-title" data-status={runState}>
+    <section className="gf-demo" ref={demoRef} aria-labelledby="dscrawler-demo-title" data-status={runState}>
       <header className="gf-demo-header">
         <div className="gf-demo-title">
-          <img src="/media/geefox.png" width="27" height="27" alt="" />
-          <div><h2 id="geefox-demo-title">百度首页实时热搜榜采集</h2><p>GeeFox Desktop · 模拟执行</p></div>
+          <img src="/media/dscrawler.png" width="27" height="27" alt="" />
+          <div><h2 id="dscrawler-demo-title">百度首页实时热搜榜采集</h2><p>DsCrawler Desktop · 模拟执行</p></div>
           <span className="gf-demo-badge" data-status={runState}><StepStatus status={runState} />{runState === 'running' ? '执行中' : statusText[runState]}</span>
         </div>
         <div className="gf-demo-actions">
@@ -184,12 +184,12 @@ export function FlowDemo() {
             );
           })}
         </ol>
-        <button type="button" className="gf-dock-toggle" aria-expanded={dockOpen} aria-controls="geefox-demo-dock" onClick={() => setDockOpen(!dockOpen)}>
+        <button type="button" className="gf-dock-toggle" aria-expanded={dockOpen} aria-controls="dscrawler-demo-dock" onClick={() => setDockOpen(!dockOpen)}>
           {dockOpen ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronUp size={15} aria-hidden="true" />} 调试台
         </button>
       </div>
 
-      <div className="gf-dock" id="geefox-demo-dock" hidden={!dockOpen}>
+      <div className="gf-dock" id="dscrawler-demo-dock" hidden={!dockOpen}>
         <div className="gf-dock-tabs" role="group" aria-label="调试台">
           <button type="button" aria-pressed={tab === 'traces'} onClick={() => setDebugTab('traces')}><ListTree size={16} aria-hidden="true" /> 执行轨迹 ({traceCount})</button>
           <button type="button" aria-pressed={tab === 'dataset'} onClick={() => setDebugTab('dataset')}><Table2 size={16} aria-hidden="true" /> 采集数据集 ({completed ? sampleRows.length : 0})</button>

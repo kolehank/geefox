@@ -1,11 +1,11 @@
 ---
-title: GeeFox Agent
-description: 在 GeeFox Desktop 中让 Agent 起草采集流程，检查样本，再由你确认计划任务。
+title: DsCrawler Agent
+description: 在 DsCrawler Desktop 中让 Agent 起草采集流程，检查样本，再由你确认计划任务。
 ---
 
-# GeeFox Agent
+# DsCrawler Agent
 
-GeeFox Agent 是工作台里的对话助手。它根据你的采集目标起草节点图，生成的流程可以继续在同一张画布上编辑。
+DsCrawler Agent 是工作台里的对话助手。它根据你的采集目标起草节点图，生成的流程可以继续在同一张画布上编辑。
 
 ## 从描述到流程
 

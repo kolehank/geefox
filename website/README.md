@@ -1,6 +1,6 @@
-# GeeFox 官网
+# DsCrawler 官网
 
-GeeFox 的 Rspress 官网源码。首页使用自定义 React 布局，文档和下载页使用 Rspress 的 Markdown 和 MDX。
+DsCrawler 的 Rspress 官网源码。首页使用自定义 React 布局，文档和下载页使用 Rspress 的 Markdown 和 MDX。
 
 ## 本地开发
 
@@ -20,4 +20,4 @@ npm run dev
 - `docs/guide/` 是使用指南，`docs/download.md` 是下载页。
 - `rspress.config.ts` 管理站点设置、导航和侧边栏。
 
-品牌图标来自 [GeeFox 主仓库](https://github.com/gee-fox/geefox)。全站色板和演示的节点样式取自桌面端 Studio 主题。首页以提供的「百度首页实时热搜榜采集」流程为例，按原画布和五个节点顺序本地循环播放，并使用示例数据预览输出。
+品牌图标来自 [DsCrawler 主仓库](https://github.com/gee-fox/geefox)。全站色板和演示的节点样式取自桌面端 Studio 主题。首页以提供的「百度首页实时热搜榜采集」流程为例，按原画布和五个节点顺序本地循环播放，并使用示例数据预览输出。

@@ -1,16 +1,16 @@
 ---
 title: 快速开始
-description: 安装 GeeFox Desktop、配置本地浏览器，并用样本试跑验证第一个采集流程。
+description: 安装 DsCrawler Desktop、配置本地浏览器，并用样本试跑验证第一个采集流程。
 ---
 
 # 快速开始
 
-GeeFox Desktop 把流程画布、浏览器运行、计划任务和数据结果放在同一个工作区。你可以在画布上搭建流程，也可以用 GeeFox Agent 起草后再手动调整。
+DsCrawler Desktop 把流程画布、浏览器运行、计划任务和数据结果放在同一个工作区。你可以在画布上搭建流程，也可以用 DsCrawler Agent 起草后再手动调整。
 
 ## 安装并检查运行环境
 
 1. 从[下载页](/download)找到适合操作系统和架构的安装包。
-2. 打开 GeeFox Desktop，进入「运行环境」，选择可用的本地浏览器。
+2. 打开 DsCrawler Desktop，进入「运行环境」，选择可用的本地浏览器。
 3. 如果希望观察运行过程，在工作台切换到「浏览器预览」。
 
 ## 试跑第一个流程
@@ -22,4 +22,4 @@ GeeFox Desktop 把流程画布、浏览器运行、计划任务和数据结果�
 3. 点击「样本试跑」，核对提取后的字段、记录条数和输出。
 4. 在「数据中心」确认结果可检索，再决定是否将流程加入计划任务。
 
-接下来可以查看 [GeeFox Agent](/guide/agent)、[编排与调试](/guide/workflows)和[数据管理](/guide/data)。
+接下来可以查看 [DsCrawler Agent](/guide/agent)、[编排与调试](/guide/workflows)和[数据管理](/guide/data)。
