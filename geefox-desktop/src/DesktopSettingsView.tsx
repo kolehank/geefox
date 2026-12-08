@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { InputNumber, Modal, Switch, Tabs } from "@arco-design/web-react";
-import { AlertTriangle, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, RefreshCw, Save, Settings2, Sparkles, Sun, Wifi, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Database, Download, ExternalLink, Eye, EyeOff, FolderOpen, Globe, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, RefreshCw, Save, Settings2, Sparkles, Sun, Wifi, XCircle } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -53,6 +53,7 @@ interface AgentModelSettings {
   apiKeyMasked: string;
   autoQualityTest?: boolean;
   autoSchedulePrompt?: boolean;
+  supportsVision?: boolean | null;
 }
 
 interface AgentModelDraft {
@@ -62,6 +63,7 @@ interface AgentModelDraft {
   apiKey?: string;
   autoQualityTest?: boolean;
   autoSchedulePrompt?: boolean;
+  supportsVision?: boolean | null;
 }
 
 function storageDraftFromStatus(status: StorageStatus | null | undefined): StorageConfigDraft {
@@ -172,8 +174,15 @@ export default function DesktopSettingsView({
   const savedOrigin = agentEndpointOrigin(agentSettings?.baseUrl ?? "");
   const canReuseKey = Boolean(agentSettings?.hasApiKey && providerOrigin && providerOrigin === savedOrigin);
   const providerChangedWithoutKey = Boolean(agentSettings?.hasApiKey && providerOrigin !== savedOrigin && !apiKey);
+  const effectiveSupportsVision = "supportsVision" in agentDraft
+    ? (agentDraft.supportsVision ?? null)
+    : (agentSettings?.supportsVision ?? null);
+  const visionChanged = agentSettings !== null
+    && "supportsVision" in agentDraft
+    && effectiveSupportsVision !== (agentSettings.supportsVision ?? null);
   const agentModelChanged = agentSettings !== null && (modelBaseUrl.trim() !== agentSettings.baseUrl
-    || modelName.trim() !== agentSettings.model || modelTemperature !== agentSettings.temperature || Boolean(apiKey));
+    || modelName.trim() !== agentSettings.model || modelTemperature !== agentSettings.temperature
+    || Boolean(apiKey) || visionChanged);
   const agentPrefsChanged = agentSettings !== null && (
     autoQualityTest !== (agentSettings.autoQualityTest ?? true)
     || autoSchedulePrompt !== (agentSettings.autoSchedulePrompt ?? true)
@@ -244,6 +253,7 @@ export default function DesktopSettingsView({
           bodyPayload.baseUrl = modelBaseUrl.trim();
           bodyPayload.model = modelName.trim();
           bodyPayload.temperature = modelTemperature;
+          bodyPayload.supportsVision = effectiveSupportsVision;
           if (apiKey) bodyPayload.apiKey = apiKey;
         }
         const response = await fetch("/api/agent/config", {
@@ -258,6 +268,7 @@ export default function DesktopSettingsView({
         if (agentModelChanged) {
           try { localStorage.removeItem("geefox_llm_config_v1"); } catch { /* Legacy browser storage may be disabled. */ }
         }
+        window.dispatchEvent(new Event("geefox:settings-saved"));
         savedAny = true;
       }
       if (taskSettingsChanged) {
@@ -305,7 +316,11 @@ export default function DesktopSettingsView({
   };
 
   const updateAgentDraft = (patch: AgentModelDraft) => {
-    setAgentDraft((current) => ({ ...current, ...patch }));
+    setAgentDraft((current) => ({
+      ...current,
+      ...patch,
+      ...("baseUrl" in patch || "model" in patch ? { supportsVision: null } : {}),
+    }));
     if ("baseUrl" in patch || "apiKey" in patch) setAvailableModels([]);
   };
 
@@ -331,7 +346,7 @@ export default function DesktopSettingsView({
       const response = await fetch(`/api/agent/config/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(action === "models" ? 23000 : 33000),
+        signal: AbortSignal.timeout(action === "models" ? 23000 : 60000),
         body: JSON.stringify({ baseUrl: modelBaseUrl.trim(), ...(apiKey ? { apiKey } : {}),
           ...(action === "test" ? { model: modelName.trim(), temperature: modelTemperature } : {}) }),
       });
@@ -346,7 +361,29 @@ export default function DesktopSettingsView({
             : t("模型列表为空，可手动输入模型名称。"),
         });
       } else {
-        onNotice({ state: "success", title: t("测试通过 · 首字延迟 {duration}", { duration: formatDuration(result.firstTokenMs) }) });
+        const nextVision: boolean | null = typeof result.supportsVision === "boolean" ? result.supportsVision : null;
+        if (result.persisted) {
+          setAgentSettings((prev) => (prev ? { ...prev, supportsVision: nextVision } : prev));
+          setAgentDraft((prev) => {
+            if (!("supportsVision" in prev)) return prev;
+            const next = { ...prev };
+            delete next.supportsVision;
+            return next;
+          });
+          window.dispatchEvent(new Event("geefox:settings-saved"));
+        } else {
+          setAgentDraft((prev) => ({ ...prev, supportsVision: nextVision }));
+        }
+        const durationText = formatDuration(result.firstTokenMs);
+        const visionHint = nextVision === true
+          ? t("支持图像多模态")
+          : nextVision === false
+            ? t("不支持图像多模态（Agent 将禁用视觉查看）")
+            : t("多模态能力未确认");
+        onNotice({
+          state: "success",
+          title: `${t("测试通过 · 首字延迟 {duration}", { duration: durationText })} · ${visionHint}`,
+        });
       }
     } catch (error) {
       onNotice({ state: "error", title: failureTitle, detail: error instanceof Error ? translateRuntimeMessage(error.message) : undefined });
@@ -1031,8 +1068,26 @@ export default function DesktopSettingsView({
                       onChange={(value) => updateAgentDraft({ temperature: value ?? null })} />
                   </div>
                   <div className="desktop-settings-row">
-                    <div><strong>{t("模型连通性")}</strong>
-                      <p>{t("测试您的LLM配置是否正常")}</p>
+                    <div>
+                      <strong>{t("模型连通性")}</strong>
+                      <p>{t("测试您的LLM配置是否正常，并识别是否支持图像多模态")}</p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {effectiveSupportsVision === true ? (
+                          <span className="desktop-badge desktop-badge-success">
+                            <Eye size={12} aria-hidden="true" />
+                            <span>{t("支持图像多模态")}</span>
+                          </span>
+                        ) : effectiveSupportsVision === false ? (
+                          <span className="desktop-badge desktop-badge-warning">
+                            <EyeOff size={12} aria-hidden="true" />
+                            <span>{t("不支持图像多模态 · Agent 已禁用视觉查看")}</span>
+                          </span>
+                        ) : (
+                          <span className="desktop-badge desktop-badge-neutral">
+                            <span>{t("多模态能力未检测（点击「测试模型」自动识别）")}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <StudioButton className="studio-button" disabled={agentInputDisabled} aria-busy={modelAction === "test"}
                       onClick={() => void runModelAction("test")}>

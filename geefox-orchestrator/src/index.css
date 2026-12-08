@@ -1115,7 +1115,79 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 .copilot-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .copilot-composer .copilot-input { display: block; width: 100%; padding: 6px; resize: none; border: 0; background: transparent; box-shadow: none; color: var(--fg); font-size: 14px; }
 .copilot-composer .copilot-input:focus-visible { outline: none; }
-.copilot-send-row { display: flex; justify-content: flex-end; }
+.copilot-send-row { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.copilot-queue-list {
+  display: grid;
+  gap: 5px;
+  margin: 0 12px 6px;
+}
+.copilot-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  font-size: 12px;
+}
+.copilot-queue-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+.copilot-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.copilot-queue-action {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.copilot-queue-remove {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.copilot-vision-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+.copilot-vision-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-inset);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.copilot-vision-status[data-vision="true"] {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
+}
+.copilot-vision-status[data-vision="false"] {
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 30%, var(--line));
+}
 .copilot-examples { display: grid; gap: 7px; margin: 0 12px 10px; }
 .copilot-examples p { margin: 0 0 1px; color: var(--muted); font-size: 12px; }
 .copilot-examples .copilot-example { justify-content: flex-start; align-items: flex-start; gap: 8px; min-height: 32px; padding: 6px 9px; text-align: left; font-size: 12px;

@@ -34,6 +34,7 @@ class LLMSettings(BaseModel):
     autoSchedulePrompt: bool = Field(
         default_factory=lambda: os.getenv("DSCRAWLER_AGENT_AUTO_SCHEDULE_PROMPT", "true").strip().lower() not in ("0", "false", "no")
     )
+    supportsVision: bool | None = None
 
     def masked_dict(self) -> dict[str, object]:
         key = self.apiKey or ""
@@ -47,6 +48,7 @@ class LLMSettings(BaseModel):
             "actuatorUrl": self.actuatorUrl,
             "autoQualityTest": bool(self.autoQualityTest),
             "autoSchedulePrompt": bool(self.autoSchedulePrompt),
+            "supportsVision": self.supportsVision,
         }
 
 
@@ -72,11 +74,20 @@ def get_llm_settings() -> LLMSettings:
 def update_llm_settings(patch: dict[str, object], persist: bool = True) -> LLMSettings:
     current = get_llm_settings()
     merged = current.model_dump()
+    prev_base = current.baseUrl.strip().rstrip("/")
+    prev_model = current.model.strip()
     for k, v in patch.items():
         if k == "apiKey" and (v is None or v == ""):
             continue
+        if k == "supportsVision":
+            merged["supportsVision"] = v
+            continue
         if k in merged and v is not None:
             merged[k] = v
+    next_base = str(merged.get("baseUrl") or "").strip().rstrip("/")
+    next_model = str(merged.get("model") or "").strip()
+    if "supportsVision" not in patch and (next_base != prev_base or next_model != prev_model):
+        merged["supportsVision"] = None
     updated = LLMSettings.model_validate(merged)
     global _CURRENT_SETTINGS
     _CURRENT_SETTINGS = updated

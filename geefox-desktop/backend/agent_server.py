@@ -22,6 +22,7 @@ from backend.windows_sidecars import contain_sidecar
 from geefox_agent import agent as core_agent, config as core_config, server as core_server
 from geefox_agent.config import LLMSettings, get_llm_settings, update_llm_settings
 from geefox_agent.toolkit import ActuatorToolkit
+from geefox_agent.vision_probe import probe_vision_support
 
 
 class DesktopLLMSettings(LLMSettings):
@@ -89,8 +90,19 @@ def create_desktop_agent(actuator_url: str):
     def save_settings(patch: dict[str, object]) -> LLMSettings:
         current = settings()
         values = current.model_dump()
-        values.update({key: value for key, value in patch.items()
-                       if key in values and value is not None and (key != "apiKey" or value != "")})
+        prev_origin = _endpoint_origin(current.baseUrl.strip())
+        prev_model = current.model.strip()
+        for key, value in patch.items():
+            if key not in values:
+                continue
+            if key == "supportsVision":
+                values["supportsVision"] = value
+            elif value is not None and (key != "apiKey" or value != ""):
+                values[key] = value
+        next_origin = _endpoint_origin(str(values.get("baseUrl") or "").strip())
+        next_model = str(values.get("model") or "").strip()
+        if "supportsVision" not in patch and (next_origin != prev_origin or next_model != prev_model):
+            values["supportsVision"] = None
         values["actuatorUrl"] = actuator_url
         updated = DesktopLLMSettings.model_validate(values)
         if _endpoint_origin(updated.baseUrl) is None or not updated.model.strip():
@@ -132,7 +144,7 @@ def create_desktop_agent(actuator_url: str):
     core_server.GeeFoxRuleAgent = DesktopRuleAgent
     core_server.get_llm_settings = settings
     core_server.update_llm_settings = save_settings
-    app = core_server.create_agent_app()
+    app = core_server.create_agent_app(include_model_test=False)
 
     @app.post("/config/models")
     async def list_models(request: ModelConnection) -> dict[str, list[str]]:
@@ -144,24 +156,59 @@ def create_desktop_agent(actuator_url: str):
             raise _provider_error(exc) from exc
 
     @app.post("/config/test")
-    async def test_model(request: ModelTest) -> dict[str, int]:
+    async def test_model(request: ModelTest) -> dict[str, Any]:
         model = request.model.strip()
         if not model:
             raise HTTPException(status_code=422, detail="请先选择或输入模型名称。")
+        current = settings()
         try:
-            async with _provider_client(request, settings()) as client, asyncio.timeout(30):
-                started = perf_counter()
-                stream = await client.chat.completions.create(
-                    model=model, messages=[{"role": "user", "content": "hi"}],
-                    temperature=request.temperature, stream=True,
+            async with _provider_client(request, current) as client:
+                first_token_ms: int | None = None
+                async with asyncio.timeout(25):
+                    started = perf_counter()
+                    stream = await client.chat.completions.create(
+                        model=model,
+                        messages=[{"role": "user", "content": "hi"}],
+                        temperature=request.temperature,
+                        stream=True,
+                    )
+                    async with stream:
+                        async for chunk in stream:
+                            if any(choice.delta.content and choice.delta.content.strip() for choice in chunk.choices):
+                                first_token_ms = round((perf_counter() - started) * 1000)
+                                break
+                if first_token_ms is None:
+                    raise HTTPException(status_code=502, detail="模型未返回可显示的文本。")
+                probe = await probe_vision_support(
+                    client,
+                    model=model,
+                    temperature=request.temperature,
+                    timeout_sec=25.0,
                 )
-                async with stream:
-                    async for chunk in stream:
-                        if any(choice.delta.content and choice.delta.content.strip() for choice in chunk.choices):
-                            return {"firstTokenMs": round((perf_counter() - started) * 1000)}
+        except HTTPException:
+            raise
         except (APIConnectionError, APIStatusError, TimeoutError, TypeError, ValueError, AttributeError) as exc:
             raise _provider_error(exc) from exc
-        raise HTTPException(status_code=502, detail="模型未返回可显示的文本。")
+
+        persisted = False
+        req_key = (request.apiKey or "").strip()
+        if (
+            _endpoint_origin(request.baseUrl.strip()) == _endpoint_origin(current.baseUrl.strip())
+            and model == current.model.strip()
+            and bool(current.apiKey.strip())
+            and probe.supports_vision is not None
+            and (not req_key or req_key == current.apiKey.strip())
+        ):
+            save_settings({"supportsVision": probe.supports_vision})
+            persisted = True
+
+        return {
+            "firstTokenMs": first_token_ms,
+            "supportsVision": probe.supports_vision,
+            "visionProbeStatus": probe.status,
+            "visionProbeDetail": probe.detail,
+            "persisted": persisted,
+        }
 
     return app
 

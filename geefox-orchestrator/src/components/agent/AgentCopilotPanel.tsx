@@ -11,8 +11,11 @@ import {
   BrainCircuit,
   CalendarClock,
   CheckCircle2,
+  Clock,
   Compass,
   ExternalLink,
+  Eye,
+  EyeOff,
   HelpCircle,
   History,
   Loader2,
@@ -26,6 +29,7 @@ import {
   Trash2,
   Wrench,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -38,6 +42,7 @@ import {
   type AgentThreadSummary,
   type LLMFormConfig,
   type NodeSetupPayload,
+  type QueuedAgentPrompt,
   type ScheduleActionPayload,
   type ScheduleDraftPayload,
   type ToolArgs,
@@ -56,6 +61,7 @@ import { NODE_SPEC_MAP, type WorkflowOperation, type WorkflowOperationResult } f
 
 const EMPTY_THREADS: AgentThreadSummary[] = [];
 const EMPTY_FEED: AgentFeedItem[] = [];
+const EMPTY_QUEUE: QueuedAgentPrompt[] = [];
 
 function formatThreadTime(iso: string): string {
   const date = new Date(iso);
@@ -1036,58 +1042,142 @@ const AgentComposer = React.memo(function AgentComposer({
   workflowId,
   activeThreadId,
   onSubmitPrompt,
+  onInterruptAndSend,
+  onEnqueuePrompt,
 }: {
   workflowId: string;
   activeThreadId: string | null;
   onSubmitPrompt: () => void;
+  onInterruptAndSend: () => void;
+  onEnqueuePrompt: () => void;
 }) {
   useI18n();
   const input = useAgentChatStore((s) => s.draftInputByWorkflow[workflowId] ?? "");
+  const queued = useAgentChatStore((s) => s.queuedPromptsByWorkflow[workflowId] ?? EMPTY_QUEUE);
   const streamingThreadId = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]?.threadId ?? null);
   const isWorkflowStreaming = streamingThreadId !== null;
   const isThisThreadStreaming = Boolean(streamingThreadId && activeThreadId === streamingThreadId);
   const isRunning = useWorkflowStore((s) => s.isRunning);
+  const hasDraft = Boolean(input.trim());
 
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmitPrompt();
-      }}
-      className="copilot-composer"
-    >
-      <textarea
-        rows={2}
-        value={input}
-        onChange={(event) => useAgentChatStore.getState().setDraftInput(workflowId, event.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
+    <>
+      {queued.length > 0 && (
+        <div className="copilot-queue-list" aria-label={t("待发送队列")}>
+          {queued.map((item) => (
+            <div key={item.id} className="copilot-queue-item">
+              <Clock size={12} className="shrink-0 text-slate-400" aria-hidden="true" />
+              <span className="copilot-queue-badge">{t("排队中")}</span>
+              <span className="copilot-queue-text" title={item.content}>{item.content}</span>
+              {isWorkflowStreaming ? (
+                <StudioButton
+                  type="button"
+                  disabled={isRunning}
+                  className="studio-button copilot-queue-action"
+                  onClick={() => void useAgentChatStore.getState().interruptWithQueuedPrompt(workflowId, item.id)}
+                >
+                  {t("打断并发送")}
+                </StudioButton>
+              ) : (
+                <StudioButton
+                  type="button"
+                  disabled={isRunning}
+                  className="studio-button copilot-queue-action"
+                  onClick={() => void useAgentChatStore.getState().sendQueuedPromptNow(workflowId, item.id)}
+                >
+                  {t("立即发送")}
+                </StudioButton>
+              )}
+              <StudioButton
+                type="button"
+                className="studio-icon-button copilot-queue-remove"
+                aria-label={t("取消排队")}
+                title={t("取消排队")}
+                onClick={() => useAgentChatStore.getState().removeQueuedPrompt(workflowId, item.id)}
+              >
+                <X size={12} />
+              </StudioButton>
+            </div>
+          ))}
+        </div>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!isWorkflowStreaming && !isRunning && hasDraft) {
             onSubmitPrompt();
           }
         }}
-        aria-label={t("采集需求")}
-        placeholder={t("描述你想爬取的一切")}
-        className="copilot-input"
-      />
-      <div className="copilot-send-row">
-        {isWorkflowStreaming ? (
-          <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
-            className="studio-button">
-            {isThisThreadStreaming ? t("停止生成") : t("停止当前任务")}
-          </StudioButton>
-        ) : (
-        <StudioButton
-          type="submit"
-          disabled={isWorkflowStreaming || isRunning || !input.trim()}
-          className="studio-button primary-button"
-          title={t("Enter 发送 · Shift+Enter 换行")}
-        >
-          <Send className="h-3.5 w-3.5" /> {t("发送")}
-        </StudioButton>
-        )}
-      </div>
-    </form>
+        className="copilot-composer"
+      >
+        <textarea
+          rows={2}
+          value={input}
+          onChange={(event) => useAgentChatStore.getState().setDraftInput(workflowId, event.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (!hasDraft || isRunning) return;
+              if (isWorkflowStreaming) {
+                onEnqueuePrompt();
+              } else {
+                onSubmitPrompt();
+              }
+            }
+          }}
+          aria-label={t("采集需求")}
+          placeholder={t("描述你想爬取的一切")}
+          className="copilot-input"
+        />
+        <div className="copilot-send-row">
+          {isWorkflowStreaming ? (
+            hasDraft ? (
+              <>
+                <StudioButton
+                  key="queue-send"
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => onEnqueuePrompt()}
+                  className="studio-button"
+                  title={t("等待当前回复完成后自动发送（Enter）")}
+                >
+                  <Clock className="h-3.5 w-3.5" /> {t("排队发送")}
+                </StudioButton>
+                <StudioButton
+                  key="interrupt-send"
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => onInterruptAndSend()}
+                  className="studio-button primary-button"
+                  title={t("停止当前生成并立即发送这条新消息")}
+                >
+                  <Zap className="h-3.5 w-3.5" /> {t("打断并发送")}
+                </StudioButton>
+              </>
+            ) : (
+              <StudioButton
+                key="stop-stream"
+                type="button"
+                onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
+                className="studio-button"
+              >
+                {isThisThreadStreaming ? t("停止生成") : t("停止当前任务")}
+              </StudioButton>
+            )
+          ) : (
+            <StudioButton
+              key="send-prompt"
+              type="submit"
+              disabled={isRunning || !hasDraft}
+              className="studio-button primary-button"
+              title={t("Enter 发送 · Shift+Enter 换行")}
+            >
+              <Send className="h-3.5 w-3.5" /> {t("发送")}
+            </StudioButton>
+          )}
+        </div>
+      </form>
+    </>
   );
 });
 
@@ -1134,6 +1224,8 @@ export function AgentCopilotPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState<LLMFormConfig | null>(null);
   const [settingsError, setSettingsError] = useState("");
+  const [settingsTestNotice, setSettingsTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingSettingsModel, setTestingSettingsModel] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(false);
   const [serverKey, setServerKey] = useState<{ baseUrl: string; apiKeyMasked: string } | null>(null);
@@ -1149,6 +1241,7 @@ export function AgentCopilotPanel({
       apiKey: "",
       model: "gpt-4o",
       temperature: 0.2,
+      supportsVision: null,
     };
   });
 
@@ -1161,25 +1254,82 @@ export function AgentCopilotPanel({
 
   useEffect(() => {
     if (!agentOnline) return;
-    const controller = new AbortController();
-    fetch("/api/agent/config", { signal: controller.signal })
-      .then((r) => {
-        if (!r.ok) throw new Error(`Agent HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((d) => {
-        setHasServerKey(Boolean(d.hasApiKey));
-        setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);
-        setLlmCfg((prev) => ({
-          ...prev,
-          baseUrl: prev.apiKey ? prev.baseUrl : d.baseUrl || prev.baseUrl,
-          model: prev.apiKey ? prev.model : d.model || prev.model,
-          temperature: prev.apiKey ? prev.temperature : d.temperature ?? prev.temperature,
-        }));
-      })
-      .catch(() => {});
-    return () => controller.abort();
+    let activeController: AbortController | null = null;
+    const loadServerConfig = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      fetch("/api/agent/config", { signal: controller.signal, cache: "no-store" })
+        .then((r) => {
+          if (!r.ok) throw new Error(`Agent HTTP ${r.status}`);
+          return r.json();
+        })
+        .then((d) => {
+          setHasServerKey(Boolean(d.hasApiKey));
+          setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);
+          setLlmCfg((prev) => ({
+            ...prev,
+            baseUrl: prev.apiKey ? prev.baseUrl : d.baseUrl || prev.baseUrl,
+            model: prev.apiKey ? prev.model : d.model || prev.model,
+            temperature: prev.apiKey ? prev.temperature : d.temperature ?? prev.temperature,
+            supportsVision: prev.apiKey ? prev.supportsVision : (d.supportsVision ?? null),
+          }));
+        })
+        .catch(() => {});
+    };
+    loadServerConfig();
+    window.addEventListener("geefox:settings-saved", loadServerConfig);
+    return () => {
+      window.removeEventListener("geefox:settings-saved", loadServerConfig);
+      activeController?.abort();
+    };
   }, [agentOnline]);
+
+  const testSettingsModel = async () => {
+    if (!settingsDraft || testingSettingsModel || savingSettings) return;
+    setSettingsError("");
+    setSettingsTestNotice(null);
+    setTestingSettingsModel(true);
+    try {
+      const resp = await fetch("/api/agent/config/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(60000),
+        body: JSON.stringify({
+          baseUrl: settingsDraft.baseUrl.trim(),
+          model: settingsDraft.model.trim(),
+          temperature: settingsDraft.temperature,
+          ...(settingsDraft.apiKey.trim() ? { apiKey: settingsDraft.apiKey.trim() } : {}),
+        }),
+      });
+      const result = await resp.json();
+      if (!resp.ok) {
+        throw new Error(typeof result?.detail === "string" ? translateRuntimeMessage(result.detail) : t("模型测试失败"));
+      }
+      const nextVision: boolean | null = typeof result.supportsVision === "boolean" ? result.supportsVision : null;
+      setSettingsDraft((prev) => (prev ? { ...prev, supportsVision: nextVision } : prev));
+      if (result.persisted) {
+        setLlmCfg((prev) => ({ ...prev, supportsVision: nextVision }));
+      }
+      const durationText = formatDuration(result.firstTokenMs);
+      const visionHint = nextVision === true
+        ? t("支持图像多模态")
+        : nextVision === false
+          ? t("不支持图像多模态（Agent 将禁用视觉查看）")
+          : t("多模态能力未确认");
+      setSettingsTestNotice({
+        ok: true,
+        text: `${t("测试通过 · 首字延迟 {duration}", { duration: durationText })} · ${visionHint}`,
+      });
+    } catch (error) {
+      setSettingsTestNotice({
+        ok: false,
+        text: error instanceof Error ? translateRuntimeMessage(error.message) : t("模型测试失败"),
+      });
+    } finally {
+      setTestingSettingsModel(false);
+    }
+  };
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1195,15 +1345,23 @@ export function AgentCopilotPanel({
           baseUrl: settingsDraft.baseUrl.trim(),
           apiKey: settingsDraft.apiKey.trim(),
           model: settingsDraft.model.trim(),
+          supportsVision: settingsDraft.supportsVision ?? null,
         }),
       });
       if (!resp.ok) throw new Error(t("模型配置保存失败（HTTP {status}）", { status: resp.status }));
       const d = await resp.json();
       setHasServerKey(Boolean(d.hasApiKey));
       setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);
-      setLlmCfg({ baseUrl: d.baseUrl, model: d.model, temperature: d.temperature, apiKey: "" });
+      setLlmCfg({
+        baseUrl: d.baseUrl,
+        model: d.model,
+        temperature: d.temperature,
+        apiKey: "",
+        supportsVision: d.supportsVision ?? null,
+      });
       try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
       setSettingsDraft(null);
+      setSettingsTestNotice(null);
       onSettingsSaved?.();
     } catch (error) {
       setSettingsError(error instanceof Error ? translateRuntimeMessage(error.message) : t("模型配置保存失败"));
@@ -1224,13 +1382,44 @@ export function AgentCopilotPanel({
     });
   };
 
-  // Stable identity keeps memoized feed messages and composer from re-rendering; the ref always calls the latest sendPrompt.
+  const interruptAndSend = async (promptText?: string) => {
+    await useAgentChatStore.getState().interruptAndSend({
+      promptText,
+      workflow: useWorkflowStore.getState().workflow,
+      llmCfg,
+      onWorkflowOperation: async (evt) => {
+        const result = await onWorkflowOperation(evt.operation);
+        return result;
+      },
+    });
+  };
+
+  const enqueuePrompt = async (promptText?: string) => {
+    const activeWf = useWorkflowStore.getState().workflow;
+    await useAgentChatStore.getState().enqueuePrompt({
+      workflowId: activeWf.id,
+      promptText,
+      llmCfg,
+      onWorkflowOperation: async (evt) => {
+        const result = await onWorkflowOperation(evt.operation);
+        return result;
+      },
+    });
+  };
+
+  // Stable identity keeps memoized feed messages and composer from re-rendering; the ref always calls the latest handlers.
   const sendPromptRef = useRef(sendPrompt);
+  const interruptAndSendRef = useRef(interruptAndSend);
+  const enqueuePromptRef = useRef(enqueuePrompt);
   useLayoutEffect(() => {
     sendPromptRef.current = sendPrompt;
+    interruptAndSendRef.current = interruptAndSend;
+    enqueuePromptRef.current = enqueuePrompt;
   });
   const handleSendReply = useCallback((text: string) => void sendPromptRef.current(text), []);
   const handleSubmitPrompt = useCallback(() => void sendPromptRef.current(), []);
+  const handleInterruptAndSend = useCallback(() => void interruptAndSendRef.current(), []);
+  const handleEnqueuePrompt = useCallback(() => void enqueuePromptRef.current(), []);
 
   const keyReady = Boolean(llmCfg.apiKey.trim()) || hasServerKey;
 
@@ -1277,6 +1466,7 @@ export function AgentCopilotPanel({
             type="button"
             onClick={() => {
               setSettingsError("");
+              setSettingsTestNotice(null);
               setSettingsDraft({ ...llmCfg });
             }}
             className={`studio-icon-button ${keyReady ? "" : "text-amber-300"}`}
@@ -1352,12 +1542,19 @@ export function AgentCopilotPanel({
       <AgentFeedList workflowId={workflowId} activeThreadId={activeThreadId} onSendReply={handleSendReply} />
 
       {/* Input Box */}
-      <AgentComposer workflowId={workflowId} activeThreadId={activeThreadId} onSubmitPrompt={handleSubmitPrompt} />
+      <AgentComposer
+        workflowId={workflowId}
+        activeThreadId={activeThreadId}
+        onSubmitPrompt={handleSubmitPrompt}
+        onInterruptAndSend={handleInterruptAndSend}
+        onEnqueuePrompt={handleEnqueuePrompt}
+      />
 
       {/* OpenAI-Compatible Settings Modal */}
       {settingsDraft && (
         <Modal visible title={t("OpenAI-Compatible 模型配置")} footer={null} className="workbench-modal"
-          maskClosable={!savingSettings} closable={!savingSettings} onCancel={() => { if (!savingSettings) setSettingsDraft(null); }}>
+          maskClosable={!savingSettings && !testingSettingsModel} closable={!savingSettings && !testingSettingsModel}
+          onCancel={() => { if (!savingSettings && !testingSettingsModel) setSettingsDraft(null); }}>
           <form
             onSubmit={saveSettings}
             className="space-y-3"
@@ -1371,7 +1568,10 @@ export function AgentCopilotPanel({
                   type="url"
                   required
                   value={settingsDraft.baseUrl}
-                  onChange={(baseUrl) => setSettingsDraft({ ...settingsDraft, baseUrl })}
+                  onChange={(baseUrl) => {
+                    setSettingsTestNotice(null);
+                    setSettingsDraft({ ...settingsDraft, baseUrl, supportsVision: null });
+                  }}
                   placeholder="https://api.openai.com/v1"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                 />
@@ -1381,7 +1581,7 @@ export function AgentCopilotPanel({
                 renderApiKeyField({
                   id: "llm-key",
                   value: settingsDraft.apiKey,
-                  disabled: savingSettings,
+                  disabled: savingSettings || testingSettingsModel,
                   baseUrl: settingsDraft.baseUrl,
                   serverKey,
                   onChange: (apiKey) => setSettingsDraft({ ...settingsDraft, apiKey }),
@@ -1408,7 +1608,10 @@ export function AgentCopilotPanel({
                     id="llm-model"
                     required
                     value={settingsDraft.model}
-                    onChange={(model) => setSettingsDraft({ ...settingsDraft, model })}
+                    onChange={(model) => {
+                      setSettingsTestNotice(null);
+                      setSettingsDraft({ ...settingsDraft, model, supportsVision: null });
+                    }}
                     placeholder="gpt-4o / deepseek-chat / gemini-2.5-pro"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                   />
@@ -1427,13 +1630,45 @@ export function AgentCopilotPanel({
                   />
                 </div>
               </div>
+
+              <div className="copilot-vision-row">
+                <span className="copilot-vision-status" data-vision={settingsDraft.supportsVision === true ? "true" : settingsDraft.supportsVision === false ? "false" : "unknown"}>
+                  {settingsDraft.supportsVision === true ? (
+                    <>
+                      <Eye size={13} aria-hidden="true" />
+                      <span>{t("支持图像多模态")}</span>
+                    </>
+                  ) : settingsDraft.supportsVision === false ? (
+                    <>
+                      <EyeOff size={13} aria-hidden="true" />
+                      <span>{t("不支持图像多模态 · Agent 已禁用视觉查看")}</span>
+                    </>
+                  ) : (
+                    <span>{t("多模态能力未检测")}</span>
+                  )}
+                </span>
+                <StudioButton
+                  type="button"
+                  disabled={savingSettings || testingSettingsModel || !settingsDraft.baseUrl.trim() || !settingsDraft.model.trim()}
+                  onClick={() => void testSettingsModel()}
+                  className="studio-button"
+                >
+                  {testingSettingsModel && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+                  <span>{testingSettingsModel ? t("正在测试…") : t("测试模型")}</span>
+                </StudioButton>
+              </div>
+              {settingsTestNotice && (
+                <p role="status" className={`text-xs ${settingsTestNotice.ok ? "text-emerald-300" : "text-rose-300"}`}>
+                  {settingsTestNotice.text}
+                </p>
+              )}
             </div>
 
             {settingsError && <p role="alert" className="text-xs text-rose-300">{settingsError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <StudioButton
                 type="button"
-                disabled={savingSettings}
+                disabled={savingSettings || testingSettingsModel}
                 onClick={() => setSettingsDraft(null)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
@@ -1441,7 +1676,7 @@ export function AgentCopilotPanel({
               </StudioButton>
               <StudioButton
                 type="submit"
-                disabled={savingSettings}
+                disabled={savingSettings || testingSettingsModel}
                 className="studio-button primary-button"
               >
                 {t("保存并生效")}

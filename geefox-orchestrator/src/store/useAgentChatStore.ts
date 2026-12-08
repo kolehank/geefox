@@ -12,6 +12,14 @@ export interface LLMFormConfig {
   apiKey: string;
   model: string;
   temperature: number;
+  supportsVision?: boolean | null;
+}
+
+export interface QueuedAgentPrompt {
+  id: string;
+  content: string;
+  threadId: string | null;
+  createdAt: string;
 }
 
 export interface ReconSummary {
@@ -442,6 +450,7 @@ interface AgentChatState {
   threadCache: Record<string, AgentThreadRecord>;
   activeThreadIdByWorkflow: Record<string, string | null | undefined>;
   draftInputByWorkflow: Record<string, string>;
+  queuedPromptsByWorkflow: Record<string, QueuedAgentPrompt[]>;
   loadedWorkflows: Record<string, boolean>;
   loadingWorkflows: Record<string, boolean>;
   activeStreamsByWorkflow: Record<string, { threadId: string; thinking: boolean }>;
@@ -461,6 +470,21 @@ interface AgentChatState {
     patch: Partial<ScheduleActionPayload>,
   ) => void;
   abortStream: (workflowId?: string) => void;
+  enqueuePrompt: (params: {
+    workflowId: string;
+    promptText?: string;
+    llmCfg?: LLMFormConfig;
+    onWorkflowOperation: (evt: { operation: WorkflowOperation }) => Promise<WorkflowOperationResult>;
+  }) => Promise<void>;
+  removeQueuedPrompt: (workflowId: string, id: string) => void;
+  interruptAndSend: (params: {
+    promptText?: string;
+    workflow: GFlowWorkflow;
+    llmCfg?: LLMFormConfig;
+    onWorkflowOperation: (evt: { operation: WorkflowOperation }) => Promise<WorkflowOperationResult>;
+  }) => Promise<void>;
+  interruptWithQueuedPrompt: (workflowId: string, id: string) => Promise<void>;
+  sendQueuedPromptNow: (workflowId: string, id: string) => Promise<void>;
   sendPrompt: (params: {
     promptText?: string;
     workflow: GFlowWorkflow;
@@ -470,6 +494,16 @@ interface AgentChatState {
 }
 
 const activeAbortControllers = new Map<string, AbortController>();
+const activeStreamPromises = new Map<string, Promise<void>>();
+const interruptedWorkflows = new Set<string>();
+const interruptInFlight = new Map<string, Promise<void>>();
+const queuedDispatchMeta = new Map<
+  string,
+  {
+    llmCfg?: LLMFormConfig;
+    onWorkflowOperation: (evt: { operation: WorkflowOperation }) => Promise<WorkflowOperationResult>;
+  }
+>();
 const loadingWorkflowPromises = new Map<string, Promise<void>>();
 
 export const useAgentChatStore = create<AgentChatState>((set, get) => ({
@@ -477,6 +511,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
   threadCache: {},
   activeThreadIdByWorkflow: {},
   draftInputByWorkflow: {},
+  queuedPromptsByWorkflow: {},
   loadedWorkflows: {},
   loadingWorkflows: {},
   activeStreamsByWorkflow: {},
@@ -638,6 +673,11 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
       delete nextActive[workflowId];
       const nextDrafts = { ...s.draftInputByWorkflow };
       delete nextDrafts[workflowId];
+      const nextQueued = { ...s.queuedPromptsByWorkflow };
+      for (const qItem of nextQueued[workflowId] ?? []) {
+        queuedDispatchMeta.delete(qItem.id);
+      }
+      delete nextQueued[workflowId];
       const nextLoaded = { ...s.loadedWorkflows };
       delete nextLoaded[workflowId];
       const nextLive = { ...s.liveWorkflowsById };
@@ -652,6 +692,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         threadCache: nextCache,
         activeThreadIdByWorkflow: nextActive,
         draftInputByWorkflow: nextDrafts,
+        queuedPromptsByWorkflow: nextQueued,
         loadedWorkflows: nextLoaded,
         liveWorkflowsById: nextLive,
       };
@@ -699,6 +740,154 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     activeAbortControllers.get(targetId)?.abort();
   },
 
+  removeQueuedPrompt: (workflowId, id) => {
+    queuedDispatchMeta.delete(id);
+    set((s) => {
+      const current = s.queuedPromptsByWorkflow[workflowId];
+      if (!current?.length) return s;
+      const remaining = current.filter((item) => item.id !== id);
+      if (remaining.length === current.length) return s;
+      const next = { ...s.queuedPromptsByWorkflow };
+      if (remaining.length) next[workflowId] = remaining;
+      else delete next[workflowId];
+      return { queuedPromptsByWorkflow: next };
+    });
+  },
+
+  enqueuePrompt: async ({ workflowId, promptText, llmCfg, onWorkflowOperation }) => {
+    const content = (promptText ?? get().draftInputByWorkflow[workflowId] ?? "").trim();
+    if (!content) return;
+    const wfState = useWorkflowStore.getState();
+    if (
+      wfState.manualRunWorkflowId === workflowId
+      || (wfState.isRunning && wfState.workflow.id === workflowId)
+    ) {
+      return;
+    }
+    set((s) => ({
+      draftInputByWorkflow: { ...s.draftInputByWorkflow, [workflowId]: "" },
+    }));
+    if (
+      !activeAbortControllers.has(workflowId)
+      && !activeStreamPromises.has(workflowId)
+      && !interruptInFlight.has(workflowId)
+      && !get().activeStreamsByWorkflow[workflowId]
+    ) {
+      const liveWorkflow = wfState.workflow.id === workflowId
+        ? wfState.workflow
+        : (get().liveWorkflowsById[workflowId] ?? wfState.workflow);
+      await get().sendPrompt({
+        promptText: content,
+        workflow: liveWorkflow,
+        llmCfg,
+        onWorkflowOperation,
+      });
+      return;
+    }
+    const id = `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const threadId = get().activeThreadIdByWorkflow[workflowId] ?? null;
+    queuedDispatchMeta.set(id, { llmCfg, onWorkflowOperation });
+    set((s) => ({
+      queuedPromptsByWorkflow: {
+        ...s.queuedPromptsByWorkflow,
+        [workflowId]: [
+          ...(s.queuedPromptsByWorkflow[workflowId] ?? []),
+          { id, content, threadId, createdAt: new Date().toISOString() },
+        ],
+      },
+    }));
+  },
+
+  interruptAndSend: async ({ promptText, workflow, llmCfg, onWorkflowOperation }) => {
+    const workflowId = workflow.id;
+    const content = (promptText ?? get().draftInputByWorkflow[workflowId] ?? "").trim();
+    if (!content) return;
+    const wfState = useWorkflowStore.getState();
+    if (
+      wfState.manualRunWorkflowId === workflowId
+      || (wfState.isRunning && wfState.workflow.id === workflowId)
+    ) {
+      return;
+    }
+    set((s) => ({
+      draftInputByWorkflow: { ...s.draftInputByWorkflow, [workflowId]: "" },
+    }));
+
+    const priorInterrupt = interruptInFlight.get(workflowId);
+    let job!: Promise<void>;
+    job = (async () => {
+      if (priorInterrupt) {
+        await priorInterrupt.catch(() => {});
+      }
+      interruptedWorkflows.add(workflowId);
+      try {
+        const inflightStream = activeStreamPromises.get(workflowId);
+        activeAbortControllers.get(workflowId)?.abort();
+        if (inflightStream) {
+          await inflightStream.catch(() => {});
+        }
+      } finally {
+        interruptedWorkflows.delete(workflowId);
+      }
+      const latestWfState = useWorkflowStore.getState();
+      if (
+        latestWfState.manualRunWorkflowId === workflowId
+        || (latestWfState.isRunning && latestWfState.workflow.id === workflowId)
+      ) {
+        return;
+      }
+      const liveWorkflow = latestWfState.workflow.id === workflowId ? latestWfState.workflow : workflow;
+      await get().sendPrompt({
+        promptText: content,
+        workflow: liveWorkflow,
+        llmCfg,
+        onWorkflowOperation,
+      });
+    })();
+    interruptInFlight.set(workflowId, job);
+    try {
+      await job;
+    } finally {
+      if (interruptInFlight.get(workflowId) === job) {
+        interruptInFlight.delete(workflowId);
+      }
+    }
+  },
+
+  interruptWithQueuedPrompt: async (workflowId, id) => {
+    const item = (get().queuedPromptsByWorkflow[workflowId] ?? []).find((entry) => entry.id === id);
+    if (!item) return;
+    const meta = queuedDispatchMeta.get(id);
+    get().removeQueuedPrompt(workflowId, id);
+    const wfState = useWorkflowStore.getState();
+    const liveWorkflow = wfState.workflow.id === workflowId
+      ? wfState.workflow
+      : (get().liveWorkflowsById[workflowId] ?? wfState.workflow);
+    await get().interruptAndSend({
+      promptText: item.content,
+      workflow: liveWorkflow,
+      llmCfg: meta?.llmCfg,
+      onWorkflowOperation: meta?.onWorkflowOperation ?? (async () => ({ ok: false, error: "Workflow handler unavailable" })),
+    });
+  },
+
+  sendQueuedPromptNow: async (workflowId, id) => {
+    const item = (get().queuedPromptsByWorkflow[workflowId] ?? []).find((entry) => entry.id === id);
+    if (!item) return;
+    const meta = queuedDispatchMeta.get(id);
+    get().removeQueuedPrompt(workflowId, id);
+    const wfState = useWorkflowStore.getState();
+    const liveWorkflow = wfState.workflow.id === workflowId
+      ? wfState.workflow
+      : (get().liveWorkflowsById[workflowId] ?? wfState.workflow);
+    await get().sendPrompt({
+      promptText: item.content,
+      workflow: liveWorkflow,
+      llmCfg: meta?.llmCfg,
+      onWorkflowOperation: meta?.onWorkflowOperation ?? (async () => ({ ok: false, error: "Workflow handler unavailable" })),
+    });
+  },
+
   sendPrompt: async ({ promptText, workflow, llmCfg, onWorkflowOperation }) => {
     const initialWorkflowId = workflow.id;
     const content = (promptText ?? get().draftInputByWorkflow[initialWorkflowId] ?? "").trim();
@@ -706,6 +895,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     if (
       !content
       || activeAbortControllers.has(initialWorkflowId)
+      || activeStreamPromises.has(initialWorkflowId)
       || get().activeStreamsByWorkflow[initialWorkflowId]
       || wfState.manualRunWorkflowId === initialWorkflowId
       || (wfState.isRunning && wfState.workflow.id === initialWorkflowId)
@@ -715,23 +905,25 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
 
     const controller = new AbortController();
     activeAbortControllers.set(initialWorkflowId, controller);
-    try {
-      await get().ensureWorkflowLoaded(initialWorkflowId);
-    } catch (err) {
-      if (activeAbortControllers.get(initialWorkflowId) === controller) {
-        activeAbortControllers.delete(initialWorkflowId);
-      }
-      throw err;
-    }
-    if (controller.signal.aborted) {
-      if (activeAbortControllers.get(initialWorkflowId) === controller) {
-        activeAbortControllers.delete(initialWorkflowId);
-      }
-      return;
-    }
-
     let currentWorkflowId = initialWorkflowId;
-    const nowIso = new Date().toISOString();
+    let runPromise!: Promise<void>;
+    runPromise = (async () => {
+      try {
+        await get().ensureWorkflowLoaded(initialWorkflowId);
+      } catch (err) {
+        if (activeAbortControllers.get(initialWorkflowId) === controller) {
+          activeAbortControllers.delete(initialWorkflowId);
+        }
+        throw err;
+      }
+      if (controller.signal.aborted) {
+        if (activeAbortControllers.get(initialWorkflowId) === controller) {
+          activeAbortControllers.delete(initialWorkflowId);
+        }
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
 
     const existingId = get().activeThreadIdByWorkflow[currentWorkflowId] ?? null;
     let threadId = existingId || `thr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1045,6 +1237,10 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
                 activeAbortControllers.delete(oldWorkflowId);
               }
               activeAbortControllers.set(newWorkflowId, controller);
+              if (activeStreamPromises.get(oldWorkflowId) === runPromise) {
+                activeStreamPromises.delete(oldWorkflowId);
+              }
+              activeStreamPromises.set(newWorkflowId, runPromise);
               set((s) => {
                 const nextStreams = { ...s.activeStreamsByWorkflow };
                 const prevEntry = nextStreams[oldWorkflowId] ?? { threadId, thinking: false };
@@ -1194,6 +1390,58 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         };
       });
       useWorkflowStore.getState().setAgentStreaming(false, currentWorkflowId);
+      if (activeStreamPromises.get(currentWorkflowId) === runPromise) {
+        activeStreamPromises.delete(currentWorkflowId);
+      }
+      if (activeStreamPromises.get(initialWorkflowId) === runPromise) {
+        activeStreamPromises.delete(initialWorkflowId);
+      }
+      if (
+        finalStatus === "done"
+        && !controller.signal.aborted
+        && !interruptedWorkflows.has(currentWorkflowId)
+      ) {
+        const nextQueue = get().queuedPromptsByWorkflow[currentWorkflowId] ?? [];
+        const nextItem = nextQueue[0];
+        const nextWfState = useWorkflowStore.getState();
+        const busyWorkflow = nextWfState.manualRunWorkflowId === currentWorkflowId
+          || (nextWfState.isRunning && nextWfState.workflow.id === currentWorkflowId);
+        if (nextItem && !busyWorkflow) {
+          const meta = queuedDispatchMeta.get(nextItem.id);
+          queuedDispatchMeta.delete(nextItem.id);
+          set((s) => {
+            const remaining = (s.queuedPromptsByWorkflow[currentWorkflowId] ?? []).filter(
+              (item) => item.id !== nextItem.id,
+            );
+            const nextMap = { ...s.queuedPromptsByWorkflow };
+            if (remaining.length) nextMap[currentWorkflowId] = remaining;
+            else delete nextMap[currentWorkflowId];
+            return { queuedPromptsByWorkflow: nextMap };
+          });
+          queueMicrotask(() => {
+            const latestWf = useWorkflowStore.getState().workflow;
+            if (latestWf.id !== currentWorkflowId) return;
+            void get().sendPrompt({
+              promptText: nextItem.content,
+              workflow: latestWf,
+              llmCfg: meta?.llmCfg ?? llmCfg,
+              onWorkflowOperation: meta?.onWorkflowOperation ?? onWorkflowOperation,
+            });
+          });
+        }
+      }
+    }
+    })();
+    activeStreamPromises.set(initialWorkflowId, runPromise);
+    try {
+      await runPromise;
+    } finally {
+      if (activeStreamPromises.get(initialWorkflowId) === runPromise) {
+        activeStreamPromises.delete(initialWorkflowId);
+      }
+      if (activeStreamPromises.get(currentWorkflowId) === runPromise) {
+        activeStreamPromises.delete(currentWorkflowId);
+      }
     }
   },
 }));

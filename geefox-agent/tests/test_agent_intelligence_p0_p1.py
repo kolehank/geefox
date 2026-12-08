@@ -805,3 +805,109 @@ def test_workflow_templates_ssot_consistency():
         assert builder.scope_issues() == [], f"Template {item['pattern']} has scope issues"
         compiled = compile_workflow(builder.workflow)
         assert compiled is not None
+
+
+@pytest.mark.asyncio
+async def test_vision_probe_and_disabled_vision_agent_tools(monkeypatch):
+    import base64
+    import struct
+    import zlib
+    from geefox_agent.vision_probe import PROBE_IMAGE_PNG_B64, detect_vision_refusal
+
+    raw = base64.b64decode(PROBE_IMAGE_PNG_B64)
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    chunks: dict[bytes, bytes] = {}
+    while offset < len(raw):
+        length, tag = struct.unpack(">I4s", raw[offset:offset + 8])
+        data = raw[offset + 8:offset + 8 + length]
+        expected_crc = struct.unpack(">I", raw[offset + 8 + length:offset + 12 + length])[0]
+        assert (zlib.crc32(tag + data) & 0xFFFFFFFF) == expected_crc
+        chunks[tag] = data
+        offset += 12 + length
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
+    assert (width, height, bit_depth, color_type) == (64, 64, 8, 2)
+    decompressed = zlib.decompress(chunks[b"IDAT"])
+    assert len(decompressed) == 64 * (1 + 64 * 3)
+    assert decompressed[:4] == b"\x00\xdc\x1e\x1e"
+    assert b"IEND" in chunks
+
+    assert detect_vision_refusal("red") is False
+    assert detect_vision_refusal("这张图片的主色调是红色。") is False
+    assert detect_vision_refusal("I cannot view images because I am a text-only model.") is True
+    assert detect_vision_refusal("抱歉，当前纯文本模型无法识别图片。") is True
+    assert detect_vision_refusal("Request rejected by AI provider (HTTP 400): attachment this model cannot read") is True
+
+    # 1) When supportsVision=False, actuator_view_screenshot is omitted from tool schemas,
+    # system prompt explicitly disables it, and even forced tool calls are blocked.
+    seen_tools_disabled: list[str] = []
+    seen_system_disabled: list[str] = []
+    toolkit_calls: list[str] = []
+    turn_disabled = 0
+
+    async def create_disabled(**kwargs):
+        nonlocal turn_disabled
+        if turn_disabled == 0:
+            seen_system_disabled.append(kwargs["messages"][0]["content"])
+            seen_tools_disabled.extend(t["function"]["name"] for t in (kwargs.get("tools") or []))
+        cur = turn_disabled
+        turn_disabled += 1
+
+        async def stream():
+            if cur == 0:
+                # Hallucinated call to disabled vision tool must be rejected cleanly
+                call = SimpleNamespace(index=0, id="c_block", function=SimpleNamespace(name="actuator_view_screenshot", arguments="{}"))
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]))])
+            else:
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="已改用 DOM 检查完成。", tool_calls=[]))])
+
+        return stream()
+
+    class GuardToolkit:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def execute_tool(self, name, _args):
+            toolkit_calls.append(name)
+            return {"ok": True}, [], None
+
+        async def close(self):
+            pass
+
+    async def aclose():
+        pass
+
+    monkeypatch.setattr(
+        "geefox_agent.agent.AsyncOpenAI",
+        lambda **_kwargs: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_disabled)), close=aclose),
+    )
+    monkeypatch.setattr("geefox_agent.agent.ActuatorToolkit", GuardToolkit)
+
+    agent_no_vision = GeeFoxRuleAgent(LLMSettings(apiKey="test", supportsVision=False))
+    events_no_vis = [ev async for ev in agent_no_vision.stream_session([{"role": "user", "content": "看下页面"}])]
+    assert "actuator_view_screenshot" not in seen_tools_disabled
+    assert "当前模型不支持图像多模态，已禁用视觉截图查看" in seen_system_disabled[0]
+    assert toolkit_calls == []
+    blocked_res = next(ev for ev in events_no_vis if ev["type"] == "tool_result")
+    assert blocked_res["toolResult"]["ok"] is False
+    assert "不支持图像多模态" in blocked_res["toolResult"]["error"]
+
+    # 2) When supportsVision=True, actuator_view_screenshot remains available
+    seen_tools_enabled: list[str] = []
+
+    async def create_enabled(**kwargs):
+        seen_tools_enabled.extend(t["function"]["name"] for t in (kwargs.get("tools") or []))
+
+        async def stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="已开启视觉工具。", tool_calls=[]))])
+
+        return stream()
+
+    monkeypatch.setattr(
+        "geefox_agent.agent.AsyncOpenAI",
+        lambda **_kwargs: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_enabled)), close=aclose),
+    )
+    agent_with_vision = GeeFoxRuleAgent(LLMSettings(apiKey="test", supportsVision=True))
+    events_vis = [ev async for ev in agent_with_vision.stream_session([{"role": "user", "content": "看下页面"}])]
+    assert "actuator_view_screenshot" in seen_tools_enabled
+    assert events_vis[-1]["type"] == "done"

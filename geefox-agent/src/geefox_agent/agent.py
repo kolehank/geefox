@@ -31,6 +31,7 @@ from geefox_agent.workspace import (
 DRY_RUN_TOOL = "actuator_dry_run_workflow"
 OUTPUT_REVIEW_TOOL = "actuator_review_output"
 SCHEDULE_TOOL_NAMES = {"agent_create_schedule", "agent_propose_schedule"}
+VISION_TOOL_NAMES = {"actuator_view_screenshot"}
 GRAPH_EDIT_OPERATIONS = {"add_node", "update_node", "remove_node", "add_edge", "remove_edge", "reset_workflow"}
 ACTIVE_WORKFLOW_TOOLS = {
     "canvas_set_workflow_meta",
@@ -249,6 +250,7 @@ def build_agent_system_prompt(
     catalog: dict[str, Any] | None = None,
     locale: str | None = None,
     active_runtime: dict[str, Any] | None = None,
+    vision_supported: bool = True,
 ) -> str:
     specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
     node_catalog_lines: list[str] = []
@@ -446,6 +448,12 @@ def build_agent_system_prompt(
 """
     else:
         cloak_rules = ""
+    vision_step_hint = (
+        "遇疑似登录墙/验证码/复杂遮挡或 0 命中时，可调 `actuator_view_screenshot` 视觉排查。"
+        if vision_supported
+        else "当前模型不支持图像多模态，已禁用视觉截图查看（`actuator_view_screenshot`）；遇疑似登录墙/验证码/复杂遮挡或 0 命中时，请改用 `actuator_inspect_dom`、`actuator_inspect_api` 与 `diagnostics` 继续排查。"
+    )
+
     return f"""你是 **DsCrawler Agent** —— 专为 `geefox-orchestrator` 与 `dscrawler-actuator` 设计的浏览器爬虫规则架构师。
 {locale_hint}{workspace_rules}{extension_rules}{proxy_rules}{schedule_rules}
 
@@ -462,7 +470,7 @@ def build_agent_system_prompt(
    - 首步调 `actuator_recon_page` 渲染页面，查看 `dom`、`capturedJsonApis`、`diagnostics`（HTTP 状态/重定向/登录墙/反爬挑战/空骨架屏）和 `recommendedRecipes`。
    - 需精细查看卡片字段/图片 `src`/`data-*`/iframe/Shadow DOM 时，调 `actuator_inspect_dom` 看真实 DOM 子树，再调 `actuator_test_locator` 实测命中。
    - 若页面有 JSON 接口，先调 `actuator_inspect_api` 检查 `detectedListPaths`、响应样本与请求参数；干净接口优先走 `page.network_tap` + `extract.api_tap`。
-   - 需点击、输入搜索、滚动、悬停或进详情探查时，调 `actuator_interact_and_recon`（支持 `click/fill/press/hover/scrollBottom/removeOverlay/waitFor` 与 `css/text/role/xpath`）；遇疑似登录墙/验证码/复杂遮挡或 0 命中时，可调 `actuator_view_screenshot` 视觉排查。
+   - 需点击、输入搜索、滚动、悬停或进详情探查时，调 `actuator_interact_and_recon`（支持 `click/fill/press/hover/scrollBottom/removeOverlay/waitFor` 与 `css/text/role/xpath`）；{vision_step_hint}
 2. **契约校验与方案准备**：
    - 非核心扩展节点或参数拿不准时，调 `canvas_describe_node`（支持 `types` 批量查询）查看契约；需要自定义封装节点时先查 `canvas_search_custom_nodes`。
    - 需要复用标准嵌套结构时，调 `canvas_get_recipe` 取参考蓝图，或用 `canvas_get_workflow` 核对当前真实拓扑。
@@ -561,16 +569,25 @@ class GeeFoxRuleAgent:
         )
         is_extension_mode = isinstance(active_runtime, dict) and active_runtime.get("kind") == "extension-bridge"
         available_proxies = [] if is_extension_mode else await _fetch_available_proxies(active_cfg.actuatorUrl)
-        available_tools = list(OPENAI_TOOLS_SCHEMA) + list(PROXY_TOOLS_SCHEMA)
-        if workspace_enabled:
-            available_tools += WORKSPACE_TOOLS
-        if has_schedules:
-            if auto_schedule_prompt:
-                available_tools += SCHEDULE_TOOLS_SCHEMA
-            else:
-                available_tools += [
-                    t for t in SCHEDULE_TOOLS_SCHEMA if t["function"]["name"] != "agent_propose_schedule"
-                ]
+        vision_supported = active_cfg.supportsVision is not False
+
+        def _build_available_tools(*, allow_vision: bool) -> list[dict[str, Any]]:
+            tools = [
+                tool for tool in OPENAI_TOOLS_SCHEMA
+                if allow_vision or tool["function"]["name"] not in VISION_TOOL_NAMES
+            ] + list(PROXY_TOOLS_SCHEMA)
+            if workspace_enabled:
+                tools += WORKSPACE_TOOLS
+            if has_schedules:
+                if auto_schedule_prompt:
+                    tools += SCHEDULE_TOOLS_SCHEMA
+                else:
+                    tools += [
+                        t for t in SCHEDULE_TOOLS_SCHEMA if t["function"]["name"] != "agent_propose_schedule"
+                    ]
+            return tools
+
+        available_tools = _build_available_tools(allow_vision=vision_supported)
         latest_user_message = next((message.get("content") for message in reversed(messages) if message.get("role") == "user"), None)
         auto_create = requests_new_workflow(latest_user_message)
         conv: list[dict[str, Any]] = [
@@ -584,6 +601,7 @@ class GeeFoxRuleAgent:
                 catalog=catalog or None,
                 locale=locale,
                 active_runtime=active_runtime,
+                vision_supported=vision_supported,
             )},
             *messages,
         ]
@@ -602,7 +620,6 @@ class GeeFoxRuleAgent:
         waiting_for_workflow = False
         awaiting_user_input = False
         schedule_action_emitted = False
-        vision_supported = True
         pending_vision: dict[str, Any] | None = None
 
         def needs_check() -> bool:
@@ -627,6 +644,10 @@ class GeeFoxRuleAgent:
             nonlocal reviewed_revision, last_review, last_workspace_error, waiting_for_workflow, schedule_action_emitted, pending_vision
             yield {"type": "tool_call", "toolName": name, "toolArgs": args, "timestamp": utc_now_iso()}
             try:
+                if name in VISION_TOOL_NAMES and not vision_supported:
+                    raise ValueError(
+                        "当前模型不支持图像多模态，已禁用视觉查看功能。请改用 `actuator_inspect_dom`、`actuator_inspect_api` 或 `diagnostics` 继续分析页面。"
+                    )
                 if name in WORKSPACE_TOOL_NAMES:
                     if workflow_operations is None:
                         raise ValueError("当前客户端未连接流程管理器。")
@@ -678,6 +699,8 @@ class GeeFoxRuleAgent:
                                 available_proxies=available_proxies,
                                 catalog=catalog or None,
                                 locale=locale,
+                                active_runtime=active_runtime,
+                                vision_supported=vision_supported,
                             )
                             conv[0] = {"role": "system", "content": updated_prompt}
                         elif action == "rename" and operation["workflowId"] == active.id:
@@ -811,6 +834,9 @@ class GeeFoxRuleAgent:
                 except Exception as exc:
                     if has_vision_blocks:
                         vision_supported = False
+                        available_tools = _build_available_tools(allow_vision=False)
+                        if not review_only and not awaiting_user_input:
+                            req_kwargs["tools"] = available_tools
                         conv.append({
                             "role": "user",
                             "content": (

@@ -640,11 +640,18 @@ def test_desktop_agent_lists_and_tests_models_with_draft_settings(monkeypatch) -
             return httpx.Response(200, json={"object": "list", "data": [
                 {"id": "example-model", "object": "model", "created": 0, "owned_by": "fixture"},
             ]})
-        assert json.loads(request.content)["messages"] == [{"role": "user", "content": "hi"}]
-        assert json.loads(request.content)["model"] == "example-model"
+        payload = json.loads(request.content)
+        assert payload["model"] == "example-model"
+        msg0 = payload["messages"][0]
+        if msg0 == {"role": "user", "content": "hi"}:
+            reply_content = "Hello"
+        else:
+            assert isinstance(msg0["content"], list)
+            assert any(block.get("type") == "image_url" for block in msg0["content"])
+            reply_content = "red"
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=
             'data: {"id":"fixture","object":"chat.completion.chunk","created":0,"model":"example-model",'
-            '"choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+            f'"choices":[{{"index":0,"delta":{{"content":"{reply_content}"}},"finish_reason":null}}]}}\n\ndata: [DONE]\n\n')
 
     openai_client = agent_server.AsyncOpenAI
 
@@ -659,8 +666,117 @@ def test_desktop_agent_lists_and_tests_models_with_draft_settings(monkeypatch) -
     assert test.post("/config/models", json=config).json() == {"models": ["example-model"]}
     response = test.post("/config/test", json={**config, "model": "example-model", "temperature": 0.4})
     assert response.status_code == 200
-    assert response.json()["firstTokenMs"] >= 0
-    assert calls == ["/v1/models", "/v1/chat/completions"]
+    body = response.json()
+    assert body["firstTokenMs"] >= 0
+    assert body["supportsVision"] is True
+    assert body["visionProbeStatus"] == "supported"
+    assert body["persisted"] is False
+    assert calls == ["/v1/models", "/v1/chat/completions", "/v1/chat/completions"]
+
+
+def test_desktop_agent_vision_probe_variants_and_persistence(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+
+    agent = agent_server.core_agent
+    server = agent_server.core_server
+    for module, names in ((agent, ("ActuatorToolkit",)), (server, ("GeeFoxRuleAgent", "get_llm_settings", "update_llm_settings"))):
+        for name in names:
+            monkeypatch.setattr(module, name, getattr(module, name))
+    settings_path = tmp_path / "agent-settings.json"
+    monkeypatch.setattr(agent_server.core_config, "_SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(agent_server.core_config, "_CURRENT_SETTINGS", None)
+
+    probe_mode = {"mode": "http_400"}
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        msg0 = payload["messages"][0]
+        if msg0 == {"role": "user", "content": "hi"}:
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=
+                'data: {"id":"f1","object":"chat.completion.chunk","created":0,"model":"text-only",'
+                '"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+        assert any(block.get("type") == "image_url" for block in msg0["content"])
+        if probe_mode["mode"] == "http_400":
+            return httpx.Response(400, json={"error": {"message": "image_url is not supported by this model"}})
+        if probe_mode["mode"] == "refusal":
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=
+                'data: {"id":"f2","object":"chat.completion.chunk","created":0,"model":"text-only",'
+                '"choices":[{"index":0,"delta":{"content":"抱歉，我是纯文本模型，无法查看图片。"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+        if probe_mode["mode"] == "rate_limit":
+            return httpx.Response(429, json={"error": {"message": "Too Many Requests"}})
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=
+            'data: {"id":"f3","object":"chat.completion.chunk","created":0,"model":"vision-model",'
+            '"choices":[{"index":0,"delta":{"content":"Red"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+
+    openai_client = agent_server.AsyncOpenAI
+    monkeypatch.setattr(
+        agent_server,
+        "AsyncOpenAI",
+        lambda **kwargs: openai_client(**{**kwargs, "http_client": httpx.AsyncClient(transport=httpx.MockTransport(provider))}),
+    )
+
+    test = TestClient(agent_server.create_desktop_agent("http://127.0.0.1:19876"))
+    test.put("/config", json={
+        "baseUrl": "http://provider.example/v1",
+        "model": "deepseek-chat",
+        "apiKey": "sk-local-test-1234",
+        "temperature": 0.2,
+    }).raise_for_status()
+
+    # Case 1: Saved model fails vision probe with HTTP 400 -> auto-persisted as supportsVision=False
+    r_400 = test.post("/config/test", json={
+        "baseUrl": "http://provider.example/v1",
+        "model": "deepseek-chat",
+        "temperature": 0.2,
+    })
+    assert r_400.status_code == 200
+    d_400 = r_400.json()
+    assert d_400["supportsVision"] is False
+    assert d_400["visionProbeStatus"] == "unsupported"
+    assert d_400["persisted"] is True
+    assert test.get("/config").json()["supportsVision"] is False
+
+    # Case 2: Text refusal returns supportsVision=False on draft model
+    probe_mode["mode"] = "refusal"
+    r_ref = test.post("/config/test", json={
+        "baseUrl": "http://provider.example/v1",
+        "model": "other-text-model",
+        "temperature": 0.2,
+    })
+    assert r_ref.status_code == 200
+    assert r_ref.json()["supportsVision"] is False
+    assert r_ref.json()["visionProbeStatus"] == "unsupported"
+    assert r_ref.json()["persisted"] is False
+
+    # Case 3: Transient 429 returns unknown and does NOT overwrite saved supportsVision=False
+    probe_mode["mode"] = "rate_limit"
+    r_429 = test.post("/config/test", json={
+        "baseUrl": "http://provider.example/v1",
+        "model": "deepseek-chat",
+        "temperature": 0.2,
+    })
+    assert r_429.status_code == 200
+    assert r_429.json()["supportsVision"] is None
+    assert r_429.json()["visionProbeStatus"] == "unknown"
+    assert r_429.json()["persisted"] is False
+    assert test.get("/config").json()["supportsVision"] is False
+
+    # Case 4: Switching model via PUT /config resets stale supportsVision back to None
+    upd = test.put("/config", json={"model": "gpt-4o"})
+    assert upd.status_code == 200
+    assert upd.json()["supportsVision"] is None
+
+    # Case 5: Supported model updates saved supportsVision to True
+    probe_mode["mode"] = "supported"
+    r_ok = test.post("/config/test", json={
+        "baseUrl": "http://provider.example/v1",
+        "model": "gpt-4o",
+        "temperature": 0.2,
+    })
+    assert r_ok.status_code == 200
+    assert r_ok.json()["supportsVision"] is True
+    assert r_ok.json()["persisted"] is True
+    assert test.get("/config").json()["supportsVision"] is True
 
 
 def test_initial_default_runtime_priority(tmp_path: Path, monkeypatch) -> None:
