@@ -194,3 +194,11 @@ agent 41 通过；actuator 83 通过（2 预存失败：CloakBrowser 环境类�
 | `test_agent_adaptation_for_extension_bridge` | 白标遗留：测试 mock 的桌面健康响应仍是 `service: "geefox-desktop"`，与我们的 `dscrawler-desktop` 不匹配 | mock 改为 `dscrawler-desktop`；顺带把 `test_clean_user_browser_env` 扩展断言 `DSCRAWLER_*` 也被剥离 |
 
 验证：actuator 85 通过、desktop 88 通过 + node 3 通过、agent 41 通过，零失败。
+
+### P2 模板社区已合入（commit `a276ce7` 同步，2026-12，另见 COMMUNITY-PLAN.md）
+
+- **合入**：`a276ce7`（模板社区 + GitHub 投稿 + 模板设置）全量落库（59 文件、+6885/-461），含 actuator 的 `allow_default_profile`/`allow_default_target`/compiler 校验、orchestrator 的协议配套（`gflow.v1.schema.json` +15、`workflowDrafts`/`diagnostics`）、`protocol/types.ts`、以及 desktop 全链路（`template-*.mjs` + `ShareTemplateModal`/`MyTemplateSharesModal`/`TemplateCommunityView` 等），并同步了 8 个新测试文件。
+- **参数化（按方案 A：kolehank 组织）**：OWNER/REPOSITORY/API/WEB/RAW/PAGES-INDEX 全部 `kolehank/dscrawler-templates`；Pages 索引指向 `https://kolehank.github.io/dscrawler-templates/index.json`；User-Agent `DsCrawler Desktop`；Issue 标题前缀 `DsCrawler template submission:/update:`；review 分支前缀 `dscrawler-review-`；`minimumGeeFoxVersion → minimumDsCrawlerVersion`；桥接 `window.dsCrawlerDesktop`；IPC 通道换 `dscrawler:template-*`；OAuth 环境变量 `DSCRAWLER_GITHUB_OAUTH_CLIENT_ID/SECRET`（main.mjs/after-pack/build-desktop.yml 同步）。**协议 marker 保留** `geefox-template-submission/update/result/retry-v1`（可兼容导入旧模板）。
+- **默认隐藏**：`TEMPLATE_COMMUNITY_ENABLED = false`（`templateCommunity.ts`），导航「模板社区」、设置启动菜单、编排页「分享」按钮、流程卡片「分享为模板」全部条件渲染；`TemplateSetupPanel` 保留（模板使用时的本地配置向导，非社区入口）。社区就绪后把开关置 true 即可（`kolehank/dscrawler-templates` 仓库 + GitHub OAuth App 尚未创建）。
+- **顺手修复上游竞态**：`template-github.mjs` 的 OAuth 回环拆除（`server.close()` + `Connection: close`）会被 Node 18.2+ 立即关闭空闲连接，导致大回显体（白标后 icon.png 272KB > 上游 180KB）读取中断（Invalid EOF）；改为成功路径延迟 250ms 拆除、取消路径立即拆除，PKCE/取消两测试同时稳定。
+- **验证**：模板 node 测试 58/58 通过；desktop pytest 88 通过；actuator 94 通过（+9 `test_template_setup.py`）；agent 41 通过；desktop/orchestrator tsc 干净；无冲突标记、无用户可见 GeeFox 残留。
