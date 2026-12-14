@@ -10,6 +10,12 @@ directories:
 
 files:
   - main.mjs
+  - template-github.mjs
+  - template-history.mjs
+  - template-intake.mjs
+  - template-bindings.mjs
+  - template-package.mjs
+  - template-update.mjs
   - preload.cjs
   - package.json
   - dist-web/**/*

@@ -123,6 +123,12 @@ export interface RuntimePolicy {
   jitterDelayMs?: [number, number] | null;
 }
 
+/** A local connection or value to configure when using a community template. */
+export interface TemplateSetupBinding {
+  key: string;
+  kind: "profile" | "target" | "value";
+}
+
 export interface GFlowNode {
   id: string;
   slug: string;
@@ -135,6 +141,7 @@ export interface GFlowNode {
   height?: number;
   disabled?: boolean;
   config: Record<string, any>;
+  templateSetup?: TemplateSetupBinding[];
   policy?: RuntimePolicy;
   outputSchemaOverride?: TypeDescriptor;
 }
@@ -157,6 +164,7 @@ export interface GFlowWorkflow {
   stateSchema: StateSlotDef[];
   nodes: GFlowNode[];
   edges: GFlowEdge[];
+  templateSetup?: true;
 }
 
 export interface NodeAvailability {

@@ -1,6 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, CalendarClock, ChevronsRight, Database, Download, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sparkles, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronsRight, Database, Download, Globe, LayoutTemplate, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sparkles, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -9,6 +9,9 @@ import { DesktopNotice, SETTINGS_SAVED_TITLE, type OperationNotice } from "./Des
 import { DesktopSystemStatus } from "./DesktopSystemStatus";
 import { watchServiceHealth, type DesktopService } from "./serviceHealth";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
+import { ShareTemplateModal } from "./ShareTemplateModal";
+import { MyTemplateSharesModal } from "./MyTemplateSharesModal";
+import { TEMPLATE_COMMUNITY_ENABLED } from "./templateCommunity";
 import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
 import { setActiveLanguagePreference, syncLocaleFromEnvironment, t, translateRuntimeMessage, useI18n, type LanguagePreference } from "@/i18n";
@@ -48,6 +51,7 @@ import { refreshNodeCatalog } from "@/engine/nodePackages";
 import { NodeManagerModal } from "@/components/nodes/NodeManagerModal";
 import { openNodeManager, useNodeManagerStore } from "@/store/useNodeManagerStore";
 import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDrafts";
+import { getTemplateConfigBindings, makeLegacyTargetsExplicit } from "../template-bindings.mjs";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { useAgentChatStore } from "@/store/useAgentChatStore";
 import { useWorkflowStore, type NodeExecStatus } from "@/store/useWorkflowStore";
@@ -83,6 +87,7 @@ import {
 // Load secondary workbench pages only when opened.
 const CoreStudioHost = lazy(() => import("./CoreStudioHost"));
 const DesktopSettingsView = lazy(() => import("./DesktopSettingsView"));
+const TemplateCommunityView = lazy(() => import("./TemplateCommunityView"));
 
 type DesktopNavTab = DesktopPage | "studio-edit" | "studio-readonly";
 const DESKTOP_NAV_ITEMS = [
@@ -93,6 +98,7 @@ const DESKTOP_NAV_ITEMS = [
   { id: "runtime", label: "运行环境", Icon: MonitorCog },
   { id: "proxies", label: "代理网络", Icon: Globe },
   { id: "settings", label: "设置", Icon: Settings },
+  { id: "community", label: "模板社区", Icon: LayoutTemplate },
 ] as const;
 const TASK_PAGE_SIZE = 30;
 
@@ -220,6 +226,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     if (migrationNotice) return "settings";
     return generalSettings.startupPage === "last" ? readLastDesktopPage() : generalSettings.startupPage;
   });
+  const [editorOpening, setEditorOpening] = useState<{ workflow: GFlowWorkflow; reload: boolean } | null>(null);
   const navTabRef = useRef(navTab);
   navTabRef.current = navTab;
   const [menuExpanded, setMenuExpanded] = useState(() =>
@@ -236,6 +243,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       : { state: "success", title: SETTINGS_SAVED_TITLE };
   });
   const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  const [shareDialog, setShareDialog] = useState<{ workflow?: GFlowWorkflow; templateId?: string } | null>(null);
+  const [mySharesOpen, setMySharesOpen] = useState(false);
+  const openShareTemplate = (workflow: GFlowWorkflow) => setShareDialog({ workflow: structuredClone(workflow) });
   useEffect(() => {
     if (migrationNotice) clearDataMigrationNotice();
   }, [migrationNotice]);
@@ -617,15 +627,29 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     };
   }, [actuatorOnline]);
 
-  const openRuleInEditor = (rule: DesktopRuleRecord) => {
-    const state = useWorkflowStore.getState();
-    const fromTaskView = navTab === "studio-readonly" || state.sessionId.startsWith("task_");
-    const latestWorkflow = useAgentChatStore.getState().liveWorkflowsById[rule.id] ?? rule.workflow;
-    if (state.workflow.id !== rule.id || fromTaskView) {
-      state.loadWorkflow(latestWorkflow, false);
-    }
+  const openEditor = (workflow: GFlowWorkflow) => {
+    setEditorOpening({ workflow, reload: navTab === "studio-readonly" });
     setNavTab("studio-edit");
   };
+
+  useEffect(() => {
+    if (!editorOpening || navTab !== "studio-edit") return;
+    // Paint the loading page before cloning the workflow or initializing the canvas.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const state = useWorkflowStore.getState();
+        const { workflow, reload } = editorOpening;
+        if (state.workflow.id !== workflow.id || reload || state.sessionId.startsWith("task_")) {
+          state.loadWorkflow(workflow, false);
+        }
+        setEditorOpening(null);
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editorOpening, navTab]);
+
+  const openRuleInEditor = (rule: DesktopRuleRecord) =>
+    openEditor(useAgentChatStore.getState().liveWorkflowsById[rule.id] ?? rule.workflow);
 
   const handleCreateRule = async () => {
     const wf = createWorkflow(t("新建流程"), true);
@@ -704,7 +728,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const handleImportRule = async (file: File) => {
     try {
       const imported = parseWorkflow(JSON.parse(await file.text()));
-      const wf = rules.some((r) => r.id === imported.id) ? copyWorkflow(imported) : imported;
+      const wf = imported.templateSetup || rules.some((r) => r.id === imported.id) ? copyWorkflow(imported) : imported;
       const response = await fetch("/api/actuator/desktop/rules", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -714,6 +738,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const saved: DesktopRuleRecord = await response.json();
       ruleWriteEpoch.current += 1;
       setRules((current) => [saved, ...current.filter(({ id }) => id !== saved.id)]);
+      if (wf.templateSetup) {
+        useWorkflowStore.getState().setCenterView("flow");
+        openEditor(saved.workflow);
+      }
       setOperationNotice({ state: "success", title: t("已导入「{name}」。", { name: wf.name }) });
     } catch (error) {
       setOperationNotice({
@@ -733,6 +761,29 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     const saved = await writeRule(copy);
     setOperationNotice(saved ? { state: "success", title: t("已复制「{name}」。", { name: rule.name }) }
       : { state: "error", title: t("流程复制失败，请重试。") });
+  };
+
+  const handleUseTemplate = async (template: GFlowWorkflow) => {
+    const workflow = copyWorkflow({ ...template, templateSetup: true });
+    if (!template.templateSetup) {
+      // Older published files have no setup metadata. Retain their existing values.
+      const nodes = structuredClone(workflow.nodes);
+      const byId = new Map(nodes.map((node) => [node.id, node]));
+      for (const node of nodes) makeLegacyTargetsExplicit(node.type, node.config);
+      for (const { nodeId, key, kind } of getTemplateConfigBindings(nodes)) {
+        const node = byId.get(nodeId)!;
+        (node.templateSetup ??= []).push({ key, kind });
+      }
+      workflow.nodes = nodes;
+    }
+    if (!await writeRule(workflow)) {
+      setOperationNotice({ state: "error", title: t("导入模板失败，请重试。") });
+      return;
+    }
+    const state = useWorkflowStore.getState();
+    state.setCenterView("flow");
+    openEditor(workflow);
+    setOperationNotice({ state: "success", title: t("已导入「{name}」。", { name: workflow.name }) });
   };
 
   const fetchSchedules = useCallback(async () => {
@@ -1715,75 +1766,79 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     runtime: t("运行环境"),
     proxies: t("代理网络"),
     settings: t("设置"),
+    community: t("模板社区"),
     "studio-edit": t("流程编排"),
     "studio-readonly": t("任务执行详情"),
   }[navTab];
 
+  const leaveStudio = () => {
+    setEditorOpening(null);
+    setNavTab(navTab === "studio-readonly" ? "tasks" : "rules");
+  };
+  const studioLoading = inStudio ? (
+    <div className="workbench desktop-studio-loading">
+      <header className="workbench-header">
+        <div className="workbench-identity">
+          <div className="workbench-brand cursor-pointer" onClick={leaveStudio}>
+            <span className="brand-mark">
+              <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
+            </span>
+            <h1>DsCrawler <span className="desktop-brand-edition">Desktop</span></h1>
+          </div>
+          <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
+          <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
+        </div>
+        <div />
+        <div className="header-actions">
+          <StudioButton
+            className="studio-button"
+            onClick={leaveStudio}
+            title={navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}
+          >
+            <ArrowLeft size={14} />
+            <span>{navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}</span>
+          </StudioButton>
+          <StudioButton
+            className="studio-icon-button theme-switch"
+            aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+            title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          </StudioButton>
+          <WindowControls />
+        </div>
+      </header>
+      <main className="studio-workspace desktop-studio-loading-stage" role="status" aria-live="polite" aria-busy="true">
+        <div className="desktop-studio-loading-card">
+          <div className="desktop-studio-loading-spinner" aria-hidden="true">
+            <LoaderCircle size={24} className="desktop-studio-spin" />
+          </div>
+          <strong className="desktop-studio-loading-title">
+            {navTab === "studio-readonly" ? t("正在加载任务执行详情") : t("正在加载流程编排画布")}
+          </strong>
+          <p className="desktop-studio-loading-desc">{t("正在初始化画布引擎与节点组件…")}</p>
+          <div className="desktop-studio-loading-track" aria-hidden="true">
+            <div className="desktop-studio-loading-bar" />
+          </div>
+        </div>
+      </main>
+    </div>
+  ) : null;
+
   return (
     <>
-      {inStudio ? (
-        <Suspense
-          fallback={
-            <div className="workbench desktop-studio-loading">
-              <header className="workbench-header">
-                <div className="workbench-identity">
-                  <div className="workbench-brand cursor-pointer" onClick={() => setNavTab(navTab === "studio-readonly" ? "tasks" : "rules")}>
-                    <span className="brand-mark">
-                      <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
-                    </span>
-                    <h1>DsCrawler</h1>
-                  </div>
-                  <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
-                  <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
-                </div>
-                <div />
-                <div className="header-actions">
-                  <StudioButton
-                    className="studio-button"
-                    onClick={() => setNavTab(navTab === "studio-readonly" ? "tasks" : "rules")}
-                    title={navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}
-                  >
-                    <ArrowLeft size={14} />
-                    <span>{navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}</span>
-                  </StudioButton>
-                  <StudioButton
-                    className="studio-icon-button theme-switch"
-                    aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
-                    title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
-                    onClick={toggleTheme}
-                  >
-                    {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-                  </StudioButton>
-                  <WindowControls />
-                </div>
-              </header>
-              <main className="studio-workspace desktop-studio-loading-stage" role="status" aria-live="polite" aria-busy="true">
-                <div className="desktop-studio-loading-card">
-                  <div className="desktop-studio-loading-spinner" aria-hidden="true">
-                    <LoaderCircle size={24} className="desktop-studio-spin" />
-                  </div>
-                  <strong className="desktop-studio-loading-title">
-                    {navTab === "studio-readonly" ? t("正在加载任务执行详情") : t("正在加载流程编排画布")}
-                  </strong>
-                  <p className="desktop-studio-loading-desc">{t("正在初始化画布引擎与节点组件…")}</p>
-                  <div className="desktop-studio-loading-track" aria-hidden="true">
-                    <div className="desktop-studio-loading-bar" />
-                  </div>
-                </div>
-              </main>
-            </div>
-          }
-        >
+      {inStudio ? (editorOpening && navTab === "studio-edit" ? studioLoading : (
+        <Suspense fallback={studioLoading}>
           <CoreStudioHost
             mode={navTab === "studio-readonly" ? "readonly" : "edit"}
             theme={theme}
             onToggleTheme={toggleTheme}
-            onBack={() => {
-              setNavTab(navTab === "studio-readonly" ? "tasks" : "rules");
-            }}
-            rules={displayRules}
+            onBack={leaveStudio}
             onSaveRule={writeRule}
-            onDeleteRule={handleDeleteRule}
+            outputTargets={bootstrapLive ? outputTargets : undefined}
+            proxies={bootstrapLive ? proxies : undefined}
+            onShareWorkflow={TEMPLATE_COMMUNITY_ENABLED ? openShareTemplate : undefined}
             onWorkflowOperation={runDesktopWorkflowOperation}
             onNotice={setOperationNotice}
             onRunFeedback={setRunFeedback}
@@ -1801,11 +1856,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 ? () => {
                     const rule = rules.find((r) => r.id === activeTaskDetail.ruleId);
                     if (rule) openRuleInEditor(rule);
-                    else {
-                      const state = useWorkflowStore.getState();
-                      state.loadWorkflow(activeTaskDetail.workflowSnapshot, false);
-                      setNavTab("studio-edit");
-                    }
+                    else openEditor(activeTaskDetail.workflowSnapshot);
                   }
                 : undefined
             }
@@ -1819,7 +1870,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             }
           />
         </Suspense>
-      ) : (
+      )) : (
         <div className="workbench desktop-workbench" data-menu-expanded={menuExpanded}
           data-menu-position={generalSettings.menuPosition}>
           <header className="workbench-header">
@@ -1887,33 +1938,36 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             menuToggle.current?.focus();
           }}>
             <div id="desktop-nav-destinations" className="desktop-island-items">
-              {DESKTOP_NAV_ITEMS.map(({ id, label: rawLabel, Icon }) => {
+              {DESKTOP_NAV_ITEMS.filter((item) => item.id !== "community" || TEMPLATE_COMMUNITY_ENABLED).map(({ id, label: rawLabel, Icon }) => {
                 const label = t(rawLabel);
                 const hasTasks = id === "tasks" && activeTaskCount > 0;
                 const hasMissedSchedules = id === "schedules" && missedSchedules.length > 0;
                 const hasSchedules = id === "schedules" && (scheduleStats.active > 0 || hasMissedSchedules);
-                return <StudioButton key={id}
-                  className="desktop-island-btn"
-                  aria-label={label}
-                  aria-current={navTab === id ? "page" : undefined}
-                  data-tooltip={
-                    hasTasks ? `${label} · ${taskCountHint}`
-                      : hasMissedSchedules ? t("{label} · {count} 个待确认补跑", { label, count: missedSchedules.length })
-                        : hasSchedules ? t("{label} · {count} 个生效中", { label, count: scheduleStats.active })
-                          : menuExpanded ? undefined : label
-                  }
-                  onClick={() => {
-                    if (id === "settings") setSettingsTabRequest(null);
-                    setNavTab(id);
-                  }}
-                >
-                  <span className="desktop-island-icon" aria-hidden="true">
-                    <Icon size={18} strokeWidth={1.75} />
-                    {hasTasks && <span className="desktop-island-task-dot" data-attention={waitingHumanCount > 0 ? "human" : undefined} />}
-                    {hasSchedules && <span className="desktop-island-task-dot" data-attention={hasMissedSchedules ? "human" : "schedule"} />}
-                  </span>
-                  <span className="desktop-island-label" aria-hidden="true">{label}</span>
-                </StudioButton>;
+                return <Fragment key={id}>
+                  {id === "community" && <div className="desktop-island-divider" aria-hidden="true" />}
+                  <StudioButton
+                    className="desktop-island-btn"
+                    aria-label={label}
+                    aria-current={navTab === id ? "page" : undefined}
+                    data-tooltip={
+                      hasTasks ? `${label} · ${taskCountHint}`
+                        : hasMissedSchedules ? t("{label} · {count} 个待确认补跑", { label, count: missedSchedules.length })
+                          : hasSchedules ? t("{label} · {count} 个生效中", { label, count: scheduleStats.active })
+                            : menuExpanded ? undefined : label
+                    }
+                    onClick={() => {
+                      if (id === "settings") setSettingsTabRequest(null);
+                      setNavTab(id);
+                    }}
+                  >
+                    <span className="desktop-island-icon" aria-hidden="true">
+                      <Icon size={18} strokeWidth={1.75} />
+                      {hasTasks && <span className="desktop-island-task-dot" data-attention={waitingHumanCount > 0 ? "human" : undefined} />}
+                      {hasSchedules && <span className="desktop-island-task-dot" data-attention={hasMissedSchedules ? "human" : "schedule"} />}
+                    </span>
+                    <span className="desktop-island-label" aria-hidden="true">{label}</span>
+                  </StudioButton>
+                </Fragment>;
               })}
             </div>
             <div className="desktop-island-divider" aria-hidden="true" />
@@ -1938,10 +1992,19 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 onImportRule={(f) => void handleImportRule(f)}
                 onOpenNodeManager={() => openNodeManager({ workflowContext: null })}
                 onDuplicateRule={(r) => void handleDuplicateRule(r)}
+                onShareRule={TEMPLATE_COMMUNITY_ENABLED ? (rule) => openShareTemplate(rule.workflow) : undefined}
                 onDeleteRule={setPendingRuleDelete}
                 onNotice={setOperationNotice}
               />
             )}
+
+            {navTab === "community" && <Suspense fallback={
+              <p role="status" className="desktop-rules-empty">{t("正在加载模板社区…")}</p>
+            }>
+              <TemplateCommunityView currentVersion={updateRuntime.version} onUse={handleUseTemplate}
+                onOpenMyShares={() => setMySharesOpen(true)}
+                onOpenExternal={(url) => void openExternalSafe(url)} />
+            </Suspense>}
 
             {navTab === "schedules" && (
               <ScheduleManagerView
@@ -2027,7 +2090,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   </div>
                 }
               >
-                <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS.map((item) => ({ ...item, label: t(item.label) }))} dataDir={dataDir}
+                <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS.filter((item) => item.id !== "community" || TEMPLATE_COMMUNITY_ENABLED).map((item) => ({ ...item, label: t(item.label) }))} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
                   captureStepScreenshots={taskResult.captureStepScreenshots ?? true}
                   skipAgentRunData={taskResult.skipAgentRunData ?? true}
@@ -2385,6 +2448,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           onOpenReleases={() => setVersionJumpInfo(null)}
         />
       )}
+      {shareDialog && <ShareTemplateModal workflow={shareDialog.workflow} initialTemplateId={shareDialog.templateId}
+        localRules={displayRules} onClose={() => setShareDialog(null)}
+        onOpenHistory={() => setMySharesOpen(true)} />}
+      {mySharesOpen && <MyTemplateSharesModal onClose={() => setMySharesOpen(false)}
+        onUpdate={(templateId) => { setMySharesOpen(false); setShareDialog({ templateId }); }}
+        onOpenExternal={(url) => void openExternalSafe(url)} />}
       <StudioTooltipLayer />
     </>
   );

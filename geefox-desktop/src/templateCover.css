@@ -1,0 +1,46 @@
+.desktop-template-image-frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  background: var(--surface-raised);
+}
+
+.desktop-template-image-frame .desktop-template-cover-image {
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+}
+
+.desktop-template-image-frame[data-template-media-loading] .desktop-template-cover-image {
+  opacity: 0;
+}
+
+.desktop-template-detail-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.desktop-template-detail-cover .desktop-rule-thumbnail {
+  width: 88%;
+  height: 80%;
+}
+
+[data-template-media-loading]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 15%, color-mix(in srgb, var(--accent) 10%, transparent) 50%, transparent 85%);
+  animation: desktop-template-cover-shimmer 1.45s ease-in-out infinite;
+}
+
+@keyframes desktop-template-cover-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-template-media-loading]::after { animation: none; }
+  .desktop-template-image-frame .desktop-template-cover-image { transition: none; }
+}

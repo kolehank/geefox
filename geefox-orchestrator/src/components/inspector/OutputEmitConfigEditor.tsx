@@ -231,10 +231,12 @@ export function OutputEmitConfigEditor({
         const profiles = targets.filter((item) => item.kind === kind);
         const hasConfiguredProfile = profiles.length > 0;
         const allowLegacyWebhook = kind === "webhook" && Boolean(legacyWebhookUrl);
-        const canSelect = hasConfiguredProfile || allowLegacyWebhook;
-        const checked = canSelect && activeTargets.includes(kind);
+        const needsLocalTarget = node.templateSetup?.some(({ key }) => key === targetIdKey || (kind === "webhook" && key === "webhookUrl"));
+        const canSelect = hasConfiguredProfile || allowLegacyWebhook || (kind === "webhook" && needsLocalTarget);
+        const checked = activeTargets.includes(kind);
         const selectedId = typeof cfg[targetIdKey] === "string" ? cfg[targetIdKey] : "";
-        const selectedProfile = profiles.find((p) => p.id === selectedId) ?? profiles.find((p) => p.isDefault) ?? profiles[0] ?? null;
+        const selectedProfile = profiles.find((p) => p.id === selectedId)
+          ?? (!needsLocalTarget && !selectedId ? profiles.find((p) => p.isDefault) ?? profiles[0] : undefined);
         const defaultProfile = profiles.find((p) => p.isDefault);
 
         return (
@@ -249,7 +251,7 @@ export function OutputEmitConfigEditor({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={!canSelect}
+                  disabled={!checked && !canSelect}
                   aria-label={label}
                   onChange={(e) => toggleTarget(kind, e.target.checked)}
                 />
@@ -292,7 +294,7 @@ export function OutputEmitConfigEditor({
                       onChange={(val) => onChangeConfig({ [targetIdKey]: String(val || "") })}
                     >
                       <Select.Option value="">
-                        {defaultProfile
+                        {needsLocalTarget ? t("请选择本机连接器") : defaultProfile
                           ? t("跟随默认 ({name})", { name: defaultProfile.name })
                           : t("跟随默认连接器")}
                       </Select.Option>

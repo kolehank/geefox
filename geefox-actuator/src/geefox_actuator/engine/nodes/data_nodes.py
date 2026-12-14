@@ -473,6 +473,7 @@ async def exec_output_emit(
     allow_output_delivery: bool = True,
     emit_context: OutputEmitContext | None = None,
     run_id: str | None = None,
+    allow_default_target: bool = True,
 ) -> dict[str, Any]:
     cfg = node.config
     raw_src = resolve_value(cfg.get("source"), scope)
@@ -520,6 +521,7 @@ async def exec_output_emit(
         export_path=export_path,
         webhook_url=webhook_url,
         cache_refs_per_item=cache_refs_per_item,
+        allow_default_target=allow_default_target,
     )
     persisted_ids = dispatched.get("persistedIds") or []
     if persisted_ids:

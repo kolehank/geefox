@@ -1,6 +1,6 @@
 import { getLocale, t, translateRuntimeMessage } from "@/i18n";
 import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
-import { GFlowWorkflow, NODE_SPEC_MAP, nodeDisplayName } from "@/protocol/types";
+import { type GFlowNode, type GFlowWorkflow, type NodeSpec, NODE_SPEC_MAP, nodeDisplayName } from "@/protocol/types";
 
 export interface DiagnosticIssue {
   nodeId?: string;
@@ -9,6 +9,22 @@ export interface DiagnosticIssue {
 }
 
 const TOKEN_SCAN_RE = /\{\{\s*([a-zA-Z0-9_$.]+)/g;
+
+export function missingNodeParameters(node: GFlowNode, spec: NodeSpec) {
+  return spec.params.filter((param) => {
+    if (!param.required || !Object.entries(param.showWhen ?? {}).every(([key, allowed]) =>
+      allowed.includes(String(node.config[key] ?? spec.defaultConfig[key] ?? "")))) return false;
+    const value = node.config[param.key];
+    if (param.kind === "locator" && value && typeof value === "object") {
+      return !value.$kind && !String(value.selector ?? "").trim();
+    }
+    return value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
+  });
+}
+
+export function needsNodePackage(node: GFlowNode, spec: NodeSpec) {
+  return spec.available === false || Boolean(node.packageDigest && node.packageDigest !== spec.digest);
+}
 
 export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticIssue[] {
   const issues: DiagnosticIssue[] = [];
@@ -44,7 +60,7 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
         : t("未知的节点类型: {type}", { type: node.type }) });
       continue;
     }
-    if (spec.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)) {
+    if (needsNodePackage(node, spec)) {
       issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少依赖或所需版本，请重新安装节点包。", { label: displayLabel }) });
     }
     if (!node.disabled && spec.availability && !spec.availability.usable) {
@@ -64,20 +80,10 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
       }
     }
 
-    for (const p of spec.params) {
-      if (!p.required) continue;
-      if (p.showWhen) {
-        const visible = Object.entries(p.showWhen).every(([k, allowed]) =>
-          allowed.includes(String(node.config?.[k] ?? ""))
-        );
-        if (!visible) continue;
-      }
-      const val = node.config?.[p.key];
+    for (const p of missingNodeParameters(node, spec)) {
       if (p.kind === "locator") {
-        if (!val || (!val.selector && !val.$kind && typeof val !== "string")) {
-          issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少必填定位器: {param}", { label: displayLabel, param: p.label }) });
-        }
-      } else if (val === undefined || val === null || val === "") {
+        issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少必填定位器: {param}", { label: displayLabel, param: p.label }) });
+      } else {
         issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少必填参数: {param}", { label: displayLabel, param: p.label }) });
       }
     }

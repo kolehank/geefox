@@ -78,6 +78,11 @@ export default async function afterPack(context) {
   const { appOutDir, electronPlatformName, packager } = context;
   const resourcesDir = await resolveResourcesDir(appOutDir, electronPlatformName, packager);
   const pythonRoot = path.join(resourcesDir, "python");
+  const clientId = process.env.DSCRAWLER_GITHUB_OAUTH_CLIENT_ID?.trim();
+  const clientSecret = process.env.DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET?.trim();
+  if (clientId && clientSecret) {
+    await fsp.writeFile(path.join(resourcesDir, "github-oauth.json"), JSON.stringify({ clientId, clientSecret }));
+  }
 
   if (electronPlatformName === "win32") {
     const pythonExe = path.join(pythonRoot, "python.exe");

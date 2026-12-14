@@ -131,7 +131,7 @@ export function UpdateModal({
         <div className="desktop-update-footer">
           <StudioButton
             className="studio-button"
-            onClick={() => onOpenExternal(latest?.releaseUrl || "https://github.com/gee-fox/geefox/releases")}
+            onClick={() => onOpenExternal(latest?.releaseUrl || "https://github.com/kolehank/geefox/releases")}
           >
             <ExternalLink size={14} aria-hidden="true" />
             <span>{t("前往 GitHub Releases")}</span>
@@ -173,7 +173,7 @@ export function UpdateModal({
       <div className="desktop-update-footer">
         <StudioButton
           className="studio-button"
-          onClick={() => onOpenExternal("https://github.com/gee-fox/geefox/releases")}
+          onClick={() => onOpenExternal("https://github.com/kolehank/geefox/releases")}
         >
           <ExternalLink size={14} aria-hidden="true" />
           <span>{t("查看全部版本")}</span>

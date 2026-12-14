@@ -3,7 +3,7 @@ import { scopeSize } from "@/components/canvas/flowgramDocument";
 import { orderNodesByParent } from "@/engine/autoLayout";
 import { CATEGORY_MAP, NODE_SPEC_MAP, type GFlowWorkflow } from "@/protocol/types";
 
-export function DesktopRuleThumbnail({ workflow }: { workflow: GFlowWorkflow }) {
+export function DesktopRuleThumbnail({ workflow, showLabels = false }: { workflow: GFlowWorkflow; showLabels?: boolean }) {
   if (!workflow.nodes.length) return null;
 
   const geometry = new Map<string, {
@@ -13,6 +13,7 @@ export function DesktopRuleThumbnail({ workflow }: { workflow: GFlowWorkflow }) 
     height: number;
     container: boolean;
     color: string;
+    label: string;
   }>();
   let left = Infinity;
   let top = Infinity;
@@ -30,7 +31,7 @@ export function DesktopRuleThumbnail({ workflow }: { workflow: GFlowWorkflow }) 
     const x = node.position.x + (parent?.x ?? 0);
     const y = node.position.y + (parent?.y ?? 0);
     const color = (spec && CATEGORY_MAP[spec.category]?.color) || "var(--accent)";
-    geometry.set(node.id, { x, y, width, height, container, color });
+    geometry.set(node.id, { x, y, width, height, container, color, label: node.label });
     left = Math.min(left, x);
     top = Math.min(top, y);
     right = Math.max(right, x + width);
@@ -39,7 +40,8 @@ export function DesktopRuleThumbnail({ workflow }: { workflow: GFlowWorkflow }) 
 
   const nodes = Array.from(geometry.entries());
   return (
-    <svg className="desktop-rule-thumbnail" viewBox={`${left} ${top} ${right - left} ${bottom - top}`} aria-hidden="true">
+    <svg className="desktop-rule-thumbnail" viewBox={`${left} ${top} ${right - left} ${bottom - top}`}
+      role={showLabels ? "img" : undefined} aria-label={showLabels ? workflow.name : undefined} aria-hidden={!showLabels}>
       <g fill="var(--surface-raised)" stroke="var(--line-strong)" strokeWidth={1}>
         {nodes.filter(([, node]) => node.container).map(([id, { x, y, width, height }]) => (
           <rect key={id} x={x} y={y} width={width} height={height} rx={10} vectorEffect="non-scaling-stroke" />
@@ -63,6 +65,14 @@ export function DesktopRuleThumbnail({ workflow }: { workflow: GFlowWorkflow }) 
           <rect key={id} x={x} y={y} width={width} height={height} rx={8} stroke={color} vectorEffect="non-scaling-stroke" />
         ))}
       </g>
+      {showLabels && <g fill="var(--fg)" fontSize={22} fontWeight={550} dominantBaseline="middle">
+        {nodes.map(([id, { x, y, width, height, container, label }]) => {
+          const characters = Array.from(label);
+          const title = characters.length > 10 ? characters.slice(0, 9).join("") + "…" : label;
+          return <text key={id} x={container ? x + 14 : x + width / 2} y={y + (container ? 29 : height / 2)}
+            textAnchor={container ? "start" : "middle"}><title>{label}</title>{title}</text>;
+        })}
+      </g>}
     </svg>
   );
 }

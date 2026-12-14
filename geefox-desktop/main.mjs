@@ -1,11 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net as electronNet, protocol, safeStorage, screen, shell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { parseEnv, promisify } from "node:util";
+import { createTemplateSharing, shareErrorCode, shareErrorContext } from "./template-github.mjs";
+import { createTemplateHistory } from "./template-history.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1392,6 +1394,67 @@ function registerGeefoxProtocol() {
   });
 }
 
+function readTemplateOAuthConfig() {
+  const clientId = process.env.DSCRAWLER_GITHUB_OAUTH_CLIENT_ID?.trim();
+  const clientSecret = process.env.DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET?.trim();
+  if (clientId && clientSecret) return { clientId, clientSecret };
+  if (app.isPackaged) {
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(process.resourcesPath, "github-oauth.json"), "utf8"));
+      if (typeof config.clientId === "string" && config.clientId && typeof config.clientSecret === "string" && config.clientSecret) return config;
+    } catch {
+      // Installers built without OAuth configuration can still be used locally.
+    }
+  } else {
+    try {
+      const local = parseEnv(fs.readFileSync(path.join(__dirname, ".env.github-oauth.local"), "utf8"));
+      const localId = local.DSCRAWLER_GITHUB_OAUTH_CLIENT_ID?.trim();
+      const localSecret = local.DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET?.trim();
+      if (localId && localSecret) return { clientId: localId, clientSecret: localSecret };
+    } catch {
+      // Local development can use the process environment instead.
+    }
+  }
+  return null;
+}
+
+function setupTemplateSharing() {
+  const sessionPath = path.join(app.getPath("userData"), "github-template-session");
+  const canEncrypt = () => safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
+  const iconPath = app.isPackaged ? path.join(process.resourcesPath, "icon.png") : path.join(__dirname, "build", "icon.png");
+  let logo;
+  try {
+    logo = "data:image/png;base64," + fs.readFileSync(iconPath, "base64");
+  } catch {
+    // The callback page can display the GeeFox name if the icon is unavailable.
+  }
+  return createTemplateSharing({
+    config: readTemplateOAuthConfig(),
+    historyStore: createTemplateHistory(path.join(app.getPath("userData"), "template-shares.json")),
+    appVersion: app.getVersion(),
+    logo,
+    fetch: (url, options) => electronNet.fetch(url, { ...options, credentials: "omit" }),
+    fetchDirect: globalThis.fetch,
+    openExternal: (url) => shell.openExternal(url),
+    async readSession() {
+      if (!canEncrypt()) return null;
+      const encrypted = await fs.promises.readFile(sessionPath);
+      return JSON.parse(safeStorage.decryptString(encrypted));
+    },
+    async writeSession(session) {
+      if (!session) {
+        await fs.promises.rm(sessionPath, { force: true });
+        return;
+      }
+      if (!canEncrypt()) return;
+      const temporaryPath = sessionPath + ".tmp";
+      await fs.promises.writeFile(temporaryPath, safeStorage.encryptString(JSON.stringify(session)), { mode: 0o600 });
+      await fs.promises.rename(temporaryPath, sessionPath);
+    },
+  });
+}
+
 function setupWindowIpc() {
   ipcMain.on("dscrawler:window-minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
@@ -1410,6 +1473,48 @@ function setupWindowIpc() {
     const url = new URL(event.senderFrame.url);
     return isDev ? url.origin === new URL(UI_DEV_URL).origin : url.protocol === "dscrawler:" && url.hostname === "app";
   };
+  const templateSharing = setupTemplateSharing();
+  for (const action of ["status", "history", "refreshHistory", "updateTargets", "loadUpdate", "authorize", "cancelAuthorization", "disconnect", "prepare", "submit", "discard"]) {
+    ipcMain.handle(`dscrawler:template-share-${action}`, async (event, ...args) => {
+      if (!isDesktopMainFrame(event)) return { error: "not_available" };
+      try {
+        return await templateSharing[action](...args);
+      } catch (error) {
+        return { error: shareErrorCode(error), ...shareErrorContext(error) };
+      }
+    });
+  }
+  templateSharing.resumePending();
+  app.once("will-quit", () => templateSharing.dispose());
+  ipcMain.handle("dscrawler:template-community-index", async (event) => {
+    if (!isDesktopMainFrame(event)) return null;
+    try {
+      const response = await electronNet.fetch("https://kolehank.github.io/dscrawler-templates/index.json", {
+        credentials: "omit", redirect: "error", cache: "no-cache", signal: AbortSignal.timeout(6_000),
+      });
+      if (!response.ok) return null;
+      return await response.text();
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle("dscrawler:template-community-download", async (event, id, digest) => {
+    if (!isDesktopMainFrame(event) || typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,95}$/i.test(id) ||
+        typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return null;
+    const tag = `community-${id}--${digest}`;
+    try {
+      const response = await electronNet.fetch(`https://github.com/kolehank/dscrawler-templates/releases/download/${tag}/workflow.gflow.json`, {
+        credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000),
+      });
+      const maxSize = 2 * 1024 * 1024;
+      if (!response.ok || Number(response.headers.get("content-length")) > maxSize) return null;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length > maxSize || createHash("sha256").update(bytes).digest("hex") !== digest) return null;
+      return bytes.toString("utf8");
+    } catch {
+      return null;
+    }
+  });
   ipcMain.on("dscrawler:backend-port", (event) => {
     event.returnValue = isDesktopMainFrame(event) && backendReady ? backendPort : 0;
   });

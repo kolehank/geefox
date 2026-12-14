@@ -1184,7 +1184,7 @@ export default function DesktopSettingsView({
                     <div className="flex items-center gap-2">
                       <StudioButton
                         className="studio-button"
-                        onClick={() => onOpenExternalUrl?.("https://github.com/gee-fox/geefox/releases")}
+                        onClick={() => onOpenExternalUrl?.("https://github.com/kolehank/geefox/releases")}
                       >
                         <ExternalLink size={14} aria-hidden="true" />
                         <span>{t("查看 GitHub Releases")}</span>

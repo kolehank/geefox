@@ -107,19 +107,23 @@ function fitWorkflow(ctx: FreeLayoutPluginContext, easing: boolean, workspace: H
   }, zoom, easing);
 }
 
-function revealNode(ctx: FreeLayoutPluginContext, workspace: HTMLElement | null, id: string, creation = false) {
-  const element = workspace?.querySelector(`[data-workflow-node="${CSS.escape(id)}"]`);
-  if (!element) return false;
+function revealNode(ctx: FreeLayoutPluginContext, workspace: HTMLElement | null, id: string, centerInView = false) {
   const config = ctx.document.playgroundConfig;
   const view = config.getClientBounds();
   const { available, obstructs } = canvasSpace(workspace, view);
-  const rect = element.getBoundingClientRect();
-  if (!rect.width || !rect.height) return false;
+  let rect = workspace?.querySelector(`[data-workflow-node="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+  if (!rect?.width || !rect.height) {
+    // Offscreen cards can be unmounted. Their document bounds include the position of every enclosing container.
+    const bounds = ctx.document.getNode(id)?.getData<FlowNodeTransformData>(FlowNodeTransformData).bounds;
+    if (!bounds?.width || !bounds.height) return false;
+    const { x, y } = config.toFixedPos({ x: bounds.x * config.zoom, y: bounds.y * config.zoom });
+    rect = new DOMRect(x, y, bounds.width * config.zoom, bounds.height * config.zoom);
+  }
   const easing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const node = { left: rect.left, top: rect.top,
     right: rect.left + Math.min(rect.width, 260 * config.zoom),
     bottom: rect.top + Math.min(rect.height, 120 * config.zoom) };
-  if (creation) {
+  if (centerInView) {
     const fit = Math.min(
       (available.right - available.left - 48) / (node.right - node.left),
       (available.bottom - available.top - 48) / (node.bottom - node.top));
@@ -403,7 +407,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
     let attempts = 0;
     const focus = () => {
       if (ctx.document.disposed) return;
-      if (!revealNode(ctx, workspace.current, id, nodeFocus?.creation) && ++attempts < 10) frame = requestAnimationFrame(focus);
+      if (!revealNode(ctx, workspace.current, id, nodeFocus?.center || nodeFocus?.creation) && ++attempts < 10) frame = requestAnimationFrame(focus);
     };
     frame = requestAnimationFrame(focus);
     return () => cancelAnimationFrame(frame);

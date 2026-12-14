@@ -44,6 +44,9 @@ export function parseWorkflow(value: unknown): GFlowWorkflow {
     || value.version !== "1.0" || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
     throw new Error(t("请选择 DsCrawler 1.0 工作流 JSON。"));
   }
+  if (value.templateSetup !== undefined && value.templateSetup !== true) {
+    throw new Error(t("模板的节点配置清单无效。"));
+  }
   const parents = new Map<string, string | null>();
   for (const node of value.nodes) {
     if (!isObject(node) || typeof node.id !== "string" || !node.id || parents.has(node.id)
@@ -51,6 +54,11 @@ export function parseWorkflow(value: unknown): GFlowWorkflow {
       || !isObject(node.position) || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)
       || !isObject(node.config) || (node.parentId != null && typeof node.parentId !== "string")) {
       throw new Error(t("工作流中存在无效或重复的节点。"));
+    }
+    if (node.templateSetup !== undefined && (!Array.isArray(node.templateSetup)
+      || node.templateSetup.some((binding) => !isObject(binding) || typeof binding.key !== "string" || !binding.key.trim()
+        || typeof binding.kind !== "string" || !["profile", "target", "value"].includes(binding.kind)))) {
+      throw new Error(t("模板的节点配置清单无效。"));
     }
     parents.set(node.id, typeof node.parentId === "string" ? node.parentId : null);
   }

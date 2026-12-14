@@ -99,3 +99,52 @@ def compile_workflow(workflow: GFlowWorkflow, extension_types: set[str] | None =
         compiled.entry_node_id = roots[0].id if roots else top_nodes[0].id
 
     return compiled
+
+
+def check_template_bindings(node: GFlowNode) -> None:
+    """Keep a template with an unbound connection from silently using a local default."""
+    bindings = getattr(node, "templateSetup", None)
+    if not bindings:
+        return
+    if not isinstance(bindings, list):
+        raise ValueError("模板的节点配置清单无效。")
+    config = node.config
+    spec = get_node_spec_map().get(node.type, {})
+    params = {param["key"]: param for param in spec.get("params", [])}
+    defaults = spec.get("defaultConfig", {})
+    for binding in bindings:
+        if not isinstance(binding, dict) or not isinstance(binding.get("key"), str) or not binding["key"].strip():
+            raise ValueError("模板的节点配置清单无效。")
+        key = binding["key"]
+        param = params.get(key, {})
+        conditions = param.get("showWhen", {})
+        if node.type == "output.emit" and key == "webhookUrl":
+            conditions = {"outputTargets": ["webhook"]}
+        if node.type == "output.emit" and key == "exportPath":
+            conditions = {"outputTargets": ["local_file"]}
+        if any(not _matches_condition(config.get(field, defaults.get(field)), allowed)
+               for field, allowed in conditions.items()):
+            continue
+        if node.type == "output.emit" and key in ("webhookTargetId", "webhookUrl"):
+            if _has_template_value(config.get("webhookTargetId")) or _has_template_value(config.get("webhookUrl")):
+                continue
+        elif _has_template_value(config.get(key)):
+            continue
+        label = param.get("label") or key
+        raise ValueError(f"节点「{node.label}」缺少模板配置「{label}」，请在画布中选择或填写后再运行。")
+
+
+def _matches_condition(value: object, allowed: list) -> bool:
+    return any(item in allowed for item in value) if isinstance(value, list) else value in allowed
+
+
+def _has_template_value(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        field = {"ref": "path", "expr": "expr", "template": "template", "literal": "value"}.get(str(value.get("$kind")))
+        if field:
+            return _has_template_value(value.get(field))
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return value is not None

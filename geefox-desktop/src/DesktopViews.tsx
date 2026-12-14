@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
   Activity, Blocks, CalendarClock, Check, CheckCircle2, CircleAlert, Clock, Copy, Database, Download, ExternalLink, Eye,
-  FilePlus2, FolderOpen, Globe, Link2, Loader2, Pause, Pencil, Play, RefreshCw, Search, ShieldAlert, Sparkles, Square, Trash2, Unplug, Upload, Wrench, X, XCircle,
+  FilePlus2, FolderOpen, Globe, Link2, Loader2, Pause, Pencil, Play, RefreshCw, Search, Share2, ShieldAlert, Sparkles, Square, Trash2, Unplug, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
@@ -316,6 +316,7 @@ export function RulesManagerView({
   onCreateRule,
   onImportRule,
   onDuplicateRule,
+  onShareRule,
   onDeleteRule,
   onOpenNodeManager,
   onNotice,
@@ -328,6 +329,7 @@ export function RulesManagerView({
   onCreateRule: () => void;
   onImportRule: (file: File) => void;
   onDuplicateRule: (rule: DesktopRuleRecord) => void;
+  onShareRule?: (rule: DesktopRuleRecord) => void;
   onDeleteRule: (rule: DesktopRuleRecord) => void;
   onOpenNodeManager: () => void;
   onNotice: (notice: OperationNotice) => void;
@@ -482,54 +484,62 @@ export function RulesManagerView({
                 </div>
 
                 <div className="desktop-rule-body">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="desktop-rule-title" data-tooltip={rule.name} onClick={() => onEditRule(rule)}>
-                        {rule.name}
-                      </h3>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <StudioButton
-                          className="studio-icon-button !w-7 !h-7 desktop-rule-schedule-btn"
-                          data-scheduled={(rule.activeScheduleCount ?? 0) > 0 ? "true" : undefined}
-                          title={(rule.totalScheduleCount ?? 0) > 0 ? t("管理计划任务 ({count} 生效中)", { count: rule.activeScheduleCount ?? 0 }) : t("设置计划任务")}
-                          aria-label={t("设置计划任务 {name}", { name: rule.name })}
-                          onClick={() => onScheduleRule(rule)}
-                        >
-                          <CalendarClock size={13} />
-                        </StudioButton>
-                        <StudioButton
-                          className="studio-icon-button !w-7 !h-7"
-                          title={t("复制流程")}
-                          aria-label={t("复制流程")}
-                          onClick={() => onDuplicateRule(rule)}
-                        >
-                          <Copy size={13} />
-                        </StudioButton>
-                        <StudioButton
-                          className="studio-icon-button !w-7 !h-7"
-                          title={t("导出流程")}
-                          aria-label={t("导出流程")}
-                          onClick={() => exportRuleJson(rule)}
-                        >
-                          <Download size={13} />
-                        </StudioButton>
-                        <StudioButton
-                          className="studio-icon-button !w-7 !h-7 hover:!text-[var(--danger)]"
-                          title={isAgentActive ? t("Agent 正在编排中，暂不可删除") : t("删除流程")}
-                          aria-label={t("删除流程")}
-                          disabled={isAgentActive}
-                          onClick={() => onDeleteRule(rule)}
-                        >
-                          <Trash2 size={13} />
-                        </StudioButton>
-                      </div>
-                    </div>
-                    <div className="desktop-rule-meta">
-                      <Globe size={12} />
-                      <span>{rule.targetDomain}</span>
-                      <span>·</span>
-                      <span>{t("{count} 个节点", { count: rule.nodeCount })}</span>
-                    </div>
+                  <h3 className="desktop-rule-title">
+                    <button type="button" data-tooltip={rule.name} onClick={() => onEditRule(rule)}>
+                      {rule.name}
+                    </button>
+                  </h3>
+                  <div className="desktop-rule-meta">
+                    <Globe size={12} />
+                    <span>{rule.targetDomain}</span>
+                    <span>·</span>
+                    <span>{t("{count} 个节点", { count: rule.nodeCount })}</span>
+                  </div>
+                  <div className="desktop-rule-card-actions">
+                    <StudioButton
+                      className="studio-icon-button !w-7 !h-7 desktop-rule-schedule-btn"
+                      data-scheduled={(rule.activeScheduleCount ?? 0) > 0 ? "true" : undefined}
+                      title={(rule.totalScheduleCount ?? 0) > 0 ? t("管理计划任务 ({count} 生效中)", { count: rule.activeScheduleCount ?? 0 }) : t("设置计划任务")}
+                      aria-label={t("设置计划任务 {name}", { name: rule.name })}
+                      onClick={() => onScheduleRule(rule)}
+                    >
+                      <CalendarClock size={13} />
+                    </StudioButton>
+                    <StudioButton
+                      className="studio-icon-button !w-7 !h-7"
+                      title={t("复制流程")}
+                      aria-label={t("复制流程")}
+                      onClick={() => onDuplicateRule(rule)}
+                    >
+                      <Copy size={13} />
+                    </StudioButton>
+                    <StudioButton
+                      className="studio-icon-button !w-7 !h-7"
+                      title={t("导出流程")}
+                      aria-label={t("导出流程")}
+                      onClick={() => exportRuleJson(rule)}
+                    >
+                      <Download size={13} />
+                    </StudioButton>
+                    {onShareRule && (
+                      <StudioButton
+                        className="studio-icon-button !w-7 !h-7"
+                        title={t("分享为模板")}
+                        aria-label={t("将「{name}」分享为模板", { name: rule.name })}
+                        onClick={() => onShareRule(rule)}
+                      >
+                        <Share2 size={13} />
+                      </StudioButton>
+                    )}
+                    <StudioButton
+                      className="studio-icon-button !w-7 !h-7 hover:!text-[var(--danger)]"
+                      title={isAgentActive ? t("Agent 正在编排中，暂不可删除") : t("删除流程")}
+                      aria-label={t("删除流程")}
+                      disabled={isAgentActive}
+                      onClick={() => onDeleteRule(rule)}
+                    >
+                      <Trash2 size={13} />
+                    </StudioButton>
                   </div>
 
                   <div className="desktop-rule-footer">

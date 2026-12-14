@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Input } from "@arco-design/web-react";
 import {
   ArrowLeft, AudioLines, CalendarClock, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
-  Monitor, Moon, PanelRight, Pause, Play, Plus, Redo2, Save, ScanLine, ShieldAlert, Sparkles, Square, Sun, Undo2, Waypoints, X,
+  Monitor, Moon, PanelRight, Pause, Play, Plus, Redo2, Save, ScanLine, Share2, ShieldAlert, Sparkles, Square, Sun, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AgentCopilotPanel } from "@/components/agent/AgentCopilotPanel";
 import { FlowCanvas, type QuickNodeDrop } from "@/components/canvas/FlowCanvas";
@@ -14,9 +14,8 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { NodeInspector } from "@/components/inspector/NodeInspector";
 import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
-import { DesktopWorkflowFiles, type DesktopWorkflowFilesHandle } from "./DesktopWorkflowFiles";
 import type { OperationNotice } from "./DesktopNotice";
-import { DesktopTaskStatusBadge, isActiveTaskStatus, taskProgressText, type DesktopRuleRecord, type DesktopTaskDetail, type DesktopTaskSummary } from "./DesktopViews";
+import { DesktopTaskStatusBadge, isActiveTaskStatus, taskProgressText, type DesktopTaskDetail, type DesktopTaskSummary } from "./DesktopViews";
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 import { WorkflowRunControls, type RunFeedback } from "@/components/WorkflowRunControls";
 import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
@@ -28,15 +27,16 @@ import { formatDuration } from "./formatDuration";
 import type { ScheduleFailureNotification } from "./scheduleTypes";
 import { AgentApiKeyField, getAgentKeyPlaceholder } from "./AgentApiKeyField";
 import { useI18n } from "@/i18n";
+import { TemplateSetupPanel } from "./TemplateSetupPanel";
+import type { TemplateLocalConnections } from "./templateSetupChecks";
 
-export interface CoreStudioProps {
+export interface CoreStudioProps extends TemplateLocalConnections {
   mode: "edit" | "readonly";
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onBack: () => void;
-  rules: DesktopRuleRecord[];
   onSaveRule: (workflow: GFlowWorkflow) => Promise<boolean>;
-  onDeleteRule: (rule: DesktopRuleRecord) => Promise<boolean>;
+  onShareWorkflow?: (workflow: GFlowWorkflow) => void;
   onWorkflowOperation: (operation: WorkflowOperation, originWorkflowId: string) => Promise<WorkflowOperationResult>;
   onNotice: (notice: OperationNotice) => void;
   onRunFeedback: (feedback: RunFeedback | null) => void;
@@ -163,9 +163,8 @@ export default function CoreStudioHost({
   theme,
   onToggleTheme,
   onBack,
-  rules,
   onSaveRule,
-  onDeleteRule,
+  onShareWorkflow,
   onWorkflowOperation,
   onNotice,
   onRunFeedback,
@@ -180,6 +179,8 @@ export default function CoreStudioHost({
   onOpenScheduleForWorkflow,
   activeRuntime = null,
   onOpenRuntime,
+  outputTargets,
+  proxies,
 }: CoreStudioProps) {
   const { t, translateRuntimeMessage } = useI18n();
   const isReadOnly = mode === "readonly";
@@ -207,14 +208,12 @@ export default function CoreStudioHost({
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const isRunning = useWorkflowStore((s) => s.isRunning);
-  const switchingBlocked = useWorkflowStore((s) => s.isRunning && s.manualRunWorkflowId !== s.workflow.id);
   const agentEditing = useWorkflowStore(isAgentEditing);
-  const activeAgentWorkflowIds = useWorkflowStore((s) => s.activeAgentWorkflowIds);
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const catalog = useNodeCatalog();
 
-  const workflowFiles = useRef<DesktopWorkflowFilesHandle>(null);
+  const pendingAutoSave = useRef<GFlowWorkflow | null>(null);
   const saveProgress = useRef({ request: 0, timer: 0, mounted: false });
   const [lastSave, setLastSave] = useState<{ workflowId: string; state: "saving" | "saved" | "error" } | null>(null);
   const saveState = lastSave?.workflowId === workflow.id ? lastSave.state : "idle";
@@ -256,6 +255,35 @@ export default function CoreStudioHost({
     }, Math.max(0, 280 - (performance.now() - startedAt)));
     return saved;
   }, [onSaveRule]);
+
+  useEffect(() => {
+    if (isReadOnly || !autoSaveWorkflow) return;
+    let timer: number | undefined;
+    function flush() {
+      const draft = pendingAutoSave.current;
+      if (!draft) return;
+      pendingAutoSave.current = null;
+      void persistWorkflow(draft).then((saved) => {
+        if (!saved) onNotice({ state: "error", title: t("流程保存失败，请重试。") });
+      });
+    }
+    const unsubscribe = useWorkflowStore.subscribe((next, previous) => {
+      if (next.workflow === previous.workflow || isAgentEditing(next)) return;
+      window.clearTimeout(timer);
+      if (next.workflow.id !== previous.workflow.id) {
+        flush();
+        return;
+      }
+      pendingAutoSave.current = next.workflow;
+      timer = window.setTimeout(flush, 420);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+      flush();
+    };
+  }, [autoSaveWorkflow, isReadOnly, onNotice, persistWorkflow, t]);
+
   const [agentOpen, setAgentOpen] = useState(() => readPreference("agent-open") === "true");
   const [agentWidth, setAgentWidth] = useState(() => Number(readPreference("agent-width")) || 350);
   const [workspaceWidth, setWorkspaceWidth] = useState(() => window.innerWidth);
@@ -335,11 +363,11 @@ export default function CoreStudioHost({
   const handleDesktopSave = useCallback(async () => {
     const state = useWorkflowStore.getState();
     if (isReadOnly || state.isRunning || isAgentEditing(state)) return;
-    workflowFiles.current?.clearPendingSave(state.workflow);
+    if (pendingAutoSave.current === state.workflow) pendingAutoSave.current = null;
     const ok = await persistWorkflow(state.workflow);
     onNotice(ok
       ? { state: "success", title: t("流程已保存") }
-      : { state: "error", title: t("流程保存失败"), detail: t("请检查服务状态或导出流程。") });
+      : { state: "error", title: t("流程保存失败"), detail: t("请检查服务状态后重新保存。") });
   }, [isReadOnly, persistWorkflow, onNotice, t]);
 
   useEffect(() => {
@@ -480,8 +508,12 @@ export default function CoreStudioHost({
                 <ArrowLeft size={14} />
                 <span>{t("返回流程管理")}</span>
               </StudioButton>
-              <DesktopWorkflowFiles rules={rules} theme={theme} busy={busy} activeAgentWorkflowIds={activeAgentWorkflowIds}
-                switchingBlocked={switchingBlocked} autoSave={autoSaveWorkflow} operationsRef={workflowFiles} onSave={persistWorkflow} onDelete={onDeleteRule} onNotice={onNotice} />
+              {onShareWorkflow && (
+                <StudioButton className="studio-button" onClick={() => onShareWorkflow(useWorkflowStore.getState().workflow)}>
+                  <Share2 size={15} aria-hidden="true" />
+                  <span>{t("分享")}</span>
+                </StudioButton>
+              )}
               {onOpenScheduleForWorkflow && (
                 <StudioButton
                   className="studio-button"
@@ -570,7 +602,8 @@ export default function CoreStudioHost({
         )}
 
         {!isReadOnly && (
-          <aside id="workflow-agent" className="floating-panel agent-panel" data-canvas-obstacle hidden={!showAgent} aria-labelledby="agent-panel-title">
+          <aside id="workflow-agent" className="floating-panel agent-panel" data-collapsed={!showAgent}
+            data-canvas-obstacle={showAgent ? "" : undefined} inert={!showAgent} aria-labelledby="agent-panel-title">
             <div className="agent-resize" role="separator" tabIndex={0} aria-label={t("调整 DsCrawler Agent 面板宽度")}
               aria-orientation="vertical" aria-valuemin={minAgentWidth} aria-valuemax={maxAgentWidth} aria-valuenow={shownAgentWidth}
               data-tooltip={t("拖动调整 DsCrawler Agent 宽度")}
@@ -615,8 +648,18 @@ export default function CoreStudioHost({
             : agentFailed && <span className="agent-working" data-failed aria-label={t("上次运行失败")} />}
         </StudioButton>}
 
+        {workflow.templateSetup === true && !isReadOnly && centerView === "flow" && !focused &&
+          <TemplateSetupPanel key={workflow.id} workflow={workflow} catalog={catalog} outputTargets={outputTargets} proxies={proxies}
+            inspecting={showInspector} coveredByAgent={narrow && showAgent} onShowList={() => {
+              if (narrow && showAgent) setAgentOpen(false);
+              if (showInspector) closeInspector();
+            }} onLocate={(id) => {
+              useWorkflowStore.getState().focusNode(id, true, true);
+              requestAnimationFrame(() => workspace.current?.querySelector<HTMLElement>(".inspector-panel:not([hidden])")?.focus({ preventScroll: true }));
+            }} />}
+
         {selectedNode && inspectorOpen && <aside className="floating-panel inspector-panel" data-canvas-obstacle
-          hidden={!showInspector} aria-label={t("节点检查器")} onFocusCapture={(event) => {
+          tabIndex={-1} hidden={!showInspector} aria-label={t("节点检查器")} onFocusCapture={(event) => {
             const state = useWorkflowStore.getState();
             if (state.autoFollow && busy && event.target.matches("input, textarea, select, [contenteditable=true]")) {
               state.setAutoFollow(false);

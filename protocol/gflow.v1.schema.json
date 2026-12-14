@@ -22,6 +22,10 @@
       "type": "string",
       "default": ""
     },
+    "templateSetup": {
+      "const": true,
+      "description": "Show configuration and node availability for an imported community template."
+    },
     "inputs": {
       "type": "array",
       "description": "Typed workflow input parameter definitions exposed as $input.<name>",
@@ -238,6 +242,17 @@
         "height": { "type": "number" },
         "disabled": { "type": "boolean", "default": false },
         "config": { "type": "object" },
+        "templateSetup": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "kind"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1 },
+              "kind": { "enum": ["profile", "target", "value"] }
+            }
+          }
+        },
         "policy": { "$ref": "#/$defs/RuntimePolicy" },
         "outputSchemaOverride": { "$ref": "#/$defs/TypeDescriptor" }
       }

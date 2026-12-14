@@ -52,6 +52,7 @@ function ParamValueEditor({
   nodeSpec,
   workflow,
   packages,
+  needsLocalProfile,
 }: {
   param: NodeParamSpec;
   value: any;
@@ -60,6 +61,7 @@ function ParamValueEditor({
   nodeSpec?: NodeSpec;
   workflow?: GFlowWorkflow;
   packages?: NodePackageMeta[];
+  needsLocalProfile?: boolean;
 }) {
   const { t } = useI18n();
   const isRef = Boolean(value && typeof value === "object" && value.$kind === "ref");
@@ -200,7 +202,9 @@ function ParamValueEditor({
             const profiles = nodeSpec?.profiles ?? [];
             const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
             const options = [
-              { value: "", label: defaultProfile ? t("跟随默认 ({name})", { name: defaultProfile.name }) : t("跟随默认配置") },
+              { value: "", label: needsLocalProfile ? t("请选择本机配置")
+                : workflow?.templateSetup && nodeSpec?.type === "net.http_request" ? t("不用本机鉴权配置")
+                : defaultProfile ? t("跟随默认 ({name})", { name: defaultProfile.name }) : t("跟随默认配置") },
               ...profiles.map((p) => ({
                 value: p.id,
                 label: `${p.name}${p.isDefault ? t(" (默认)") : ""}${p.valid ? "" : t(" · 未完整")}`,
@@ -692,6 +696,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
         nodeSpec={spec}
         workflow={workflow}
         packages={catalog?.packages}
+        needsLocalProfile={node.templateSetup?.some((binding) => binding.key === p.key && binding.kind === "profile")}
       />
     );
   };

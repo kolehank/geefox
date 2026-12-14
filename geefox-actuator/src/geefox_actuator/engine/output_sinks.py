@@ -583,12 +583,15 @@ def _resolve_target_runtime_config(
     context: OutputEmitContext | None,
     resolve_val: Callable[[Any], Any],
     inline_webhook_url: str = "",
+    allow_default_target: bool = True,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    key = {"kafka": "kafkaTargetId", "rabbitmq": "rabbitmqTargetId",
+           "redis_stream": "redisTargetId", "webhook": "webhookTargetId"}[kind]
+    target_id = str(resolve_val(node_cfg.get(key, "")) or "").strip()
     profile: dict[str, Any] | None = None
+    if context and context.resolve_target and (target_id or allow_default_target):
+        profile = context.resolve_target(target_id or None, kind)
     if kind == "kafka":
-        tid = str(resolve_val(node_cfg.get("kafkaTargetId", "")) or "").strip()
-        if context and context.resolve_target:
-            profile = context.resolve_target(tid or None, "kafka")
         if profile is None:
             raise ValueError("未配置 Kafka 连接器，请先在数据存储/连接器管理中配置后再启用。")
         merged = dict(profile.get("config") or {})
@@ -601,9 +604,6 @@ def _resolve_target_runtime_config(
         return profile, merged
 
     if kind == "rabbitmq":
-        tid = str(resolve_val(node_cfg.get("rabbitmqTargetId", "")) or "").strip()
-        if context and context.resolve_target:
-            profile = context.resolve_target(tid or None, "rabbitmq")
         if profile is None:
             raise ValueError("未配置 RabbitMQ 连接器，请先在数据存储/连接器管理中配置后再启用。")
         merged = dict(profile.get("config") or {})
@@ -619,9 +619,6 @@ def _resolve_target_runtime_config(
         return profile, merged
 
     if kind == "redis_stream":
-        tid = str(resolve_val(node_cfg.get("redisTargetId", "")) or "").strip()
-        if context and context.resolve_target:
-            profile = context.resolve_target(tid or None, "redis_stream")
         if profile is None:
             raise ValueError("未配置 Redis Stream 连接器，请先在数据存储/连接器管理中配置后再启用。")
         merged = dict(profile.get("config") or {})
@@ -634,9 +631,6 @@ def _resolve_target_runtime_config(
         return profile, merged
 
     # webhook
-    tid = str(resolve_val(node_cfg.get("webhookTargetId", "")) or "").strip()
-    if context and context.resolve_target:
-        profile = context.resolve_target(tid or None, "webhook")
     if profile is None and not inline_webhook_url:
         raise ValueError("未配置 Webhook 连接器，请先配置连接器或填写 Webhook URL。")
     merged = dict((profile or {}).get("config") or {})
@@ -660,6 +654,7 @@ async def dispatch_output_targets(
     export_path: str,
     webhook_url: str,
     cache_refs_per_item: list[list[dict[str, Any]]] | None = None,
+    allow_default_target: bool = True,
 ) -> dict[str, Any]:
     targets = normalize_output_targets(node_cfg, export_format=export_fmt, webhook_url=webhook_url)
     if context and context.local_db_only:
@@ -721,7 +716,7 @@ async def dispatch_output_targets(
         destination = ""
         try:
             profile, merged_cfg = _resolve_target_runtime_config(
-                kind, node_cfg, context, resolve_val, inline_webhook_url=webhook_url
+                kind, node_cfg, context, resolve_val, inline_webhook_url=webhook_url, allow_default_target=allow_default_target
             )
             common_kwargs = {
                 "context": context,

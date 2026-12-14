@@ -73,11 +73,16 @@ jobs:
 
       - name: Build Windows or Linux installer
         if: matrix.target_os != 'macos'
+        env:
+          DSCRAWLER_GITHUB_OAUTH_CLIENT_ID: ${{ vars.DSCRAWLER_GITHUB_OAUTH_CLIENT_ID }}
+          DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET }}
         run: pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
 
       - name: Build macOS installer
         if: matrix.target_os == 'macos'
         env:
+          DSCRAWLER_GITHUB_OAUTH_CLIENT_ID: ${{ vars.DSCRAWLER_GITHUB_OAUTH_CLIENT_ID }}
+          DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.DSCRAWLER_GITHUB_OAUTH_CLIENT_SECRET }}
           APPLE_CSC_LINK: ${{ secrets.CSC_LINK }}
           APPLE_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: |

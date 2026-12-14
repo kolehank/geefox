@@ -20,6 +20,7 @@ from geefox_actuator.engine.compiler import (
     CompiledWorkflow,
     LoopBreakSignal,
     LoopContinueSignal,
+    check_template_bindings,
     compile_workflow,
 )
 from geefox_actuator.engine.debug import StepCheckpoint, StepReplayError, inspect_step_inputs
@@ -89,6 +90,7 @@ from geefox_actuator.engine.step_context import StepBoundary, StepHistory, StepR
 from geefox_actuator.models.events import ActuatorEvent, StepTrace, WorkflowRunResult
 from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
 from geefox_actuator.node_packages import InstalledCustomNode, NodePackage, NodeRegistry, TYPE, validate_output, validate_value
+from geefox_actuator.protocol import get_node_spec_map
 
 EventCallback = Callable[[ActuatorEvent], Awaitable[None] | None]
 
@@ -229,7 +231,8 @@ class ActuatorRunner:
                 self.node_manager,
                 target_ids=target_ids,
             )
-        if self.node_manager is None:
+        is_template = getattr(compiled.workflow, "templateSetup", False)
+        if self.node_manager is None and not is_template:
             return
         custom_bundles = {
             pkg.bundle.bundle_key: pkg.bundle
@@ -242,6 +245,12 @@ class ActuatorRunner:
             if node.disabled:
                 continue
             if target_ids is not None and node.id not in target_ids:
+                continue
+            if is_template:
+                if node.type not in get_node_spec_map() and node.type not in self.node_packages:
+                    raise ValueError(f"本机缺少节点「{node.label}」({node.type})，请在节点管理中安装后再运行。")
+                check_template_bindings(node)
+            if self.node_manager is None:
                 continue
             pkg = self.node_packages.get(node.type)
             custom_spec = pkg.spec(available=True, preferred=False) if pkg else None
@@ -1000,7 +1009,12 @@ class ActuatorRunner:
             return await exec_extract_structured(node, session, scope, preview_limit=self.preview_limit), "out"
         if nt == "flow.start":
             return await exec_flow_start(node, session, scope, proxy_context=self.proxy_context), "out"
-        if nt in ("net.http_request", "net.proxy", "cloak.identity_switch", "cloak.fingerprint_probe", "cloak.human_action"):
+        if nt == "net.http_request":
+            return await exec_net_http_request(
+                node, session, scope, node_manager=self.node_manager, proxy_context=self.proxy_context,
+                allow_default_profile=not getattr(compiled.workflow, "templateSetup", False),
+            ), "out"
+        if nt in ("net.proxy", "cloak.identity_switch", "cloak.fingerprint_probe", "cloak.human_action"):
             mgr_executor = _MANAGER_EXECUTORS[nt]
             return await mgr_executor(
                 node,
@@ -1066,6 +1080,8 @@ class ActuatorRunner:
                     allow_output_delivery=self.allow_output_delivery and self._step_target is None,
                     emit_context=self.emit_context,
                     run_id=run_id,
+                    allow_default_target=not (getattr(compiled.workflow, "templateSetup", False)
+                                              and (getattr(node, "templateSetup", None) or node.config.get("webhookUrl"))),
                 )
             await self._emit(
                 ActuatorEvent(

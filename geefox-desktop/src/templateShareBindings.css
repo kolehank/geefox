@@ -1,0 +1,45 @@
+.desktop-template-bindings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--desktop-caption-size);
+}
+
+.desktop-template-bindings fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.desktop-template-bindings legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.desktop-template-bindings p { margin: 0; }
+
+.desktop-template-binding-list {
+  max-height: 190px;
+  margin-top: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.desktop-template-binding {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.desktop-template-binding + .desktop-template-binding { border-top: 1px solid var(--line); }
+.desktop-template-binding input { margin: 0; accent-color: var(--accent); }
+.desktop-template-binding strong { color: var(--fg); font-weight: 600; }
+.desktop-template-binding span { overflow-wrap: anywhere; }
+.desktop-template-binding-field { display: block; }

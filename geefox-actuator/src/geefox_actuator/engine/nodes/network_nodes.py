@@ -63,6 +63,7 @@ async def exec_net_http_request(
     *,
     node_manager: Any = None,
     proxy_context: Any = None,
+    allow_default_profile: bool = True,
 ) -> dict[str, Any]:
     cfg = node.config
     method = str(resolve_value(cfg.get("method", "GET"), scope) or "GET").strip().upper()
@@ -75,7 +76,7 @@ async def exec_net_http_request(
     if node_manager is not None:
         if profile_id:
             profile_vals = node_manager.resolve_profile("net.http_request", profile_id)["values"]
-        elif node_manager.list_masked_profiles("net.http_request"):
+        elif allow_default_profile and node_manager.list_masked_profiles("net.http_request"):
             try:
                 profile_vals = node_manager.resolve_profile("net.http_request", "")["values"]
             except ValueError:

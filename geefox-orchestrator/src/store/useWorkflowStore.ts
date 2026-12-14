@@ -33,7 +33,7 @@ interface WorkflowState {
   past: GFlowWorkflow[];
   future: GFlowWorkflow[];
   selectedNodeId: string | null;
-  nodeFocus: { id: string; automatic?: boolean; creation?: boolean } | null;
+  nodeFocus: { id: string; automatic?: boolean; creation?: boolean; center?: boolean } | null;
   agentNodeCreatedAt: Readonly<Record<string, number>>;
   autoFollow: boolean;
   inspectorOpen: boolean;
@@ -75,7 +75,7 @@ interface WorkflowState {
 
   // Actions
   setSelectedNodeId: (id: string | null, inspect?: boolean) => void;
-  focusNode: (id: string, inspect?: boolean) => void;
+  focusNode: (id: string, inspect?: boolean, center?: boolean) => void;
   followBrowser: () => void;
   setAutoFollow: (follow: boolean) => void;
   selectTrace: (index: number, options?: { manual?: boolean }) => void;
@@ -384,7 +384,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       nodeFocus: null,
       ...(id !== s.selectedNodeId ? { elementPickerActive: false, elementPickerOptions: null, onElementPicked: null } : {}),
     })),
-  focusNode: (id, inspect = false) => {
+  focusNode: (id, inspect = false, center = false) => {
     const state = get();
     const nodes = new Map(state.workflow.nodes.map((node) => [node.id, node]));
     const node = nodes.get(id);
@@ -394,7 +394,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     if (collapsed.size !== state.collapsedContainers.size) set({ collapsedContainers: collapsed });
     get().setCenterView("flow");
     get().setSelectedNodeId(id, inspect);
-    set({ nodeFocus: { id } });
+    set({ nodeFocus: { id, center } });
   },
   followBrowser: () => set((s) => s.autoFollow ? {
     centerView: "browser", bottomDockOpen: false, nodeFocus: null,
