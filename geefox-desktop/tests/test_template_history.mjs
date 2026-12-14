@@ -87,7 +87,7 @@ test("manual duplicate review exposes its original PR and the bot's matched PR s
   const { history } = await fixture(t);
   await history.record(alice, { ...draft, templateId: "actual-template", issueNumber: undefined },
     { state: "pending", existing: false, prNumber: 23 });
-  const existing = pull(23, alice, { ref: "geefox-actual-template" }, "", "closed", stamp);
+  const existing = pull(23, alice, { ref: "dscrawler-actual-template" }, "", "closed", stamp);
   const rejected = pull(30, alice, { ref: "handmade" }, "", "closed");
   const request = async (path) => {
     if (path.startsWith(api + "/issues?"))
@@ -96,7 +96,7 @@ test("manual duplicate review exposes its original PR and the bot's matched PR s
     if (path === api + "/pulls/30") return rejected;
     if (path.startsWith(api + "/pulls/30/files?")) return [{ filename: "templates/alternate/workflow.gflow.json", status: "added" }];
     if (path.startsWith(api + "/issues/30/comments?")) return [{ user: bot,
-      body: "<!-- geefox-manual-template-duplicates:v1 -->\n`ffffffff` [PR #23](" + web + "/pull/23) 重复分享已拒绝。" }];
+      body: "<!-- dscrawler-manual-template-duplicates:v1 -->\n`ffffffff` [PR #23](" + web + "/pull/23) 重复分享已拒绝。" }];
     assert.fail(path);
   };
   const rows = await history.refresh(alice, request, upstream);
@@ -110,8 +110,8 @@ test("recovers legacy merged/closed PRs and bot-owned review PRs, without credit
   const { history } = await fixture(t);
   const uuid = "template-d58cbe53-fd85-4aeb-9610-2e89aeeb7990";
   const oldBody = "Workflow template submitted from DsCrawler Desktop.\n\nTemplate ID: `" + uuid + "`";
-  const mine = [pull(2, alice, { ref: "geefox-" + uuid }, oldBody, "closed", stamp),
-    pull(4, alice, { ref: "geefox-" + uuid }, oldBody, "closed")];
+  const mine = [pull(2, alice, { ref: "dscrawler-template-" + uuid.slice("template-".length) }, oldBody, "closed", stamp),
+    pull(4, alice, { ref: "dscrawler-template-" + uuid.slice("template-".length) }, oldBody, "closed")];
   const robot = pull(6, bot, { ref: "dscrawler-review-" + digest, repo: { full_name: repo } },
     "DsCrawler template submission #5\n\nSubmitted by @alice");
   const prs = [...mine, robot];
@@ -155,11 +155,11 @@ test("a persisted winning claim can finish with the account token after restart;
     if (path.startsWith(api + "/issues?")) return [];
     if (path.includes("/issues/5/comments?")) return [marker({ state:"claimed", owner:"alice", winnerIssue:5, commit })];
     if (path.startsWith(api + "/pulls?")) return opened ? [opened] : [];
-    if (path.startsWith("/repos/alice/renamed-fork/git/ref/heads/geefox-" + templateId)) return { object: { sha: commit } };
+    if (path.startsWith("/repos/alice/renamed-fork/git/ref/heads/dscrawler-template-" + templateId.slice("template-".length))) return { object: { sha: commit } };
     if (path === api + "/pulls" && options?.method === "POST") {
       writes++;
-      assert.equal(options.body.head, "alice:geefox-" + templateId);
-      opened = pull(12, alice, { ref: "geefox-" + templateId }, body);
+      assert.equal(options.body.head, "alice:dscrawler-template-" + templateId.slice("template-".length));
+      opened = pull(12, alice, { ref: "dscrawler-template-" + templateId.slice("template-".length) }, body);
       return opened;
     }
     if (path === api + "/pulls/12") return opened;
@@ -197,7 +197,7 @@ test("walks every page and accepts a signed failure without persisting a network
 test("a denied legacy claim write keeps that issue reviewing and still imports other history", async (t) => {
   const { history } = await fixture(t);
   await history.record(alice, draft, {state:"queued"});
-  const legacy = pull(4, alice, {ref:"geefox-" + templateId}, "Template ID: " + templateId, "closed", stamp);
+  const legacy = pull(4, alice, {ref:"dscrawler-template-" + templateId.slice("template-".length)}, "Template ID: " + templateId, "closed", stamp);
   const request = async (path, options) => {
     if (path.startsWith(api + "/issues?")) {
       return new URL("https://api.github.com" + path).searchParams.get("creator") === alice.login ? [{ ...legacy, pull_request:{} }] : [];

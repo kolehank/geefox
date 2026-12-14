@@ -110,7 +110,7 @@ async function manifestTitle(request, row, account) {
 async function manualDuplicate(request, pull) {
   if (pull.state !== "closed" || pull.merged_at || !/^[a-f0-9]{40}$/.test(pull.head?.sha)) return;
   for await (const comment of pages(request, API + "/issues/" + pull.number + "/comments")) {
-    if (!isBot(comment.user) || !comment.body?.startsWith("<!-- geefox-manual-template-duplicates:v1 -->") ||
+    if (!isBot(comment.user) || !comment.body?.startsWith("<!-- dscrawler-manual-template-duplicates:v1 -->") ||
         !comment.body.includes("`" + pull.head.sha.slice(0, 8) + "`") || !comment.body.endsWith("重复分享已拒绝。")) continue;
     const links = [...comment.body.matchAll(/\]\(([^)]+)\)/g)].map((match) => publicURL(match[1])).filter(Boolean);
     const url = links[0] ?? pullURL(pull.number);
@@ -122,7 +122,7 @@ function ownedIssuePull(pull, row, account) {
   const templateId = PR_TEMPLATE.exec(pull.body ?? "")?.[1];
   if (!row || Number(PR_ISSUE.exec(pull.body ?? "")?.[1]) !== row.issueNumber ||
       templateId && templateId !== row.templateId) return false;
-  if (pull.head?.ref === "geefox-" + row.templateId) {
+  if (pull.head?.ref === "dscrawler-template-" + row.templateId.slice("template-".length)) {
     return pull.user?.id === account.id || isBot(pull.user) && pull.head?.user?.id === account.id;
   }
   return isBot(pull.user) && pull.head?.repo?.full_name?.toLowerCase() === REPO &&
@@ -189,7 +189,7 @@ async function syncAccount(account, request, base, snapshot) {
     if (isBot(item.user) && !ownedIssuePull(pull, linkedRow, account)) return;
     if (!isBot(item.user) && pull.user?.id !== account.id) return;
     let detectedId = templateId ?? old?.templateId;
-    if (!detectedId || !old && pull.head?.ref !== "geefox-" + detectedId) {
+    if (!detectedId || !old && pull.head?.ref !== "dscrawler-template-" + detectedId.slice("template-".length)) {
       const changedTemplates = new Set();
       for await (const file of pages(request, API + "/pulls/" + item.number + "/files")) {
         const match = /^templates\/([a-z\d][a-z\d_-]{0,95})\/(manifest\.json|workflow\.gflow\.json)$/i.exec(file.filename);

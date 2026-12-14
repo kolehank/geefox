@@ -358,7 +358,7 @@ async function checkSubmission(staleFork, icon) {
   const template = prepareTemplate({ ...exampleDraft(), icon });
   const upstream = "/repos/kolehank/dscrawler-templates";
   const fork = "/repos/template-author/dscrawler-templates";
-  const branch = `geefox-${template.templateId}`;
+  const branch = "dscrawler-review-" + template.fingerprint;
   const pulls = `${upstream}/pulls?head=template-author%3A${branch}&state=all`;
   const missing = () => { throw Object.assign(new Error("not found"), { status: 404 }); };
   let pr = null;
@@ -394,7 +394,7 @@ async function checkSubmission(staleFork, icon) {
     [`POST ${fork}/merges`]: (body) => {
       assert.ok(["denied", "workflow-scope"].includes(staleFork));
       assert.equal("refs/heads/" + body.base, staging);
-      assert.match(body.base, /^geefox-share-base-[a-f0-9]{32}$/);
+      assert.match(body.base, /^dscrawler-share-base-[a-f0-9]{32}$/);
       assert.equal(body.head, base);
       if (staleFork === "workflow-scope") throw Object.assign(new Error("Fork cannot inherit updated Actions files"), { status: 403 });
       synced = true;
@@ -423,7 +423,7 @@ async function checkSubmission(staleFork, icon) {
       return { sha: commitSha };
     },
     [`POST ${fork}/git/refs`]: (body) => {
-      if (body.ref.startsWith("refs/heads/geefox-share-base-")) {
+      if (body.ref.startsWith("refs/heads/dscrawler-share-base-")) {
         assert.equal(body.sha, common);
         staging = body.ref;
         return {};

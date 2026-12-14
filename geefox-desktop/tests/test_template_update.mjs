@@ -102,7 +102,7 @@ test("uploads a complete immutable update tree, reuses its intake issue after a 
     if(path.endsWith("/branches/main")) return {commit:{sha:parent,commit:{tree:{sha:root}}}};
     if(path===repo+"/git/trees/"+root) return {tree:[{type:"tree",path:"templates",sha:dirs}]};
     if(path===repo+"/git/trees/"+dirs) return {tree:[{type:"tree",path:id,sha:currentBase}]};
-    if(path===fork+"/git/ref/heads/geefox-update-source-"+sourceTree) return ref?{object:{sha:ref}}:null;
+    if(path===fork+"/git/ref/heads/dscrawler-update-source-"+sourceTree) return ref?{object:{sha:ref}}:null;
     if(path===fork+"/git/blobs" && method==="POST") return {sha:hashBlob(Buffer.from(body.content,"base64"))};
     if(path===fork+"/git/trees" && method==="POST") {
       if(!body.base_tree){pushed=body.tree;return {sha:sourceTree};}
@@ -110,7 +110,7 @@ test("uploads a complete immutable update tree, reuses its intake issue after a 
       assert.equal(body.base_tree,root);return {sha:"f".repeat(40)};
     }
     if(path===fork+"/git/commits" && method==="POST"){assert.deepEqual(body.parents,[parent]);return {sha:commit};}
-    if(path===fork+"/git/refs" && method==="POST"){assert.equal(body.ref,"refs/heads/geefox-update-source-"+sourceTree);ref=body.sha;return {};}
+    if(path===fork+"/git/refs" && method==="POST"){assert.equal(body.ref,"refs/heads/dscrawler-update-source-"+sourceTree);ref=body.sha;return {};}
     if(path===repo+"/issues" && method==="POST"){assert.equal(body.title,"DsCrawler template update: "+id);issue={...body,number:8,user:account};return issue;}
     if(path.startsWith(repo+"/issues/8/comments"))return [];
     assert.fail(path);

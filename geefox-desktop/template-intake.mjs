@@ -98,7 +98,7 @@ function submissionReceipt(comment) {
 
 async function claimedPull(request, claim, issue, account, template, base) {
   const winner = claim.winnerIssue === issue && claim.owner.toLowerCase() === account.login.toLowerCase();
-  const branch = "geefox-" + template.templateId;
+  const branch = "dscrawler-template-" + template.templateId.slice("template-".length);
   const head = claim.owner + ":" + branch;
   const query = new URLSearchParams({ head, base, state: "all" });
   const lookup = async () => (await request(API + "/pulls?" + query))[0];

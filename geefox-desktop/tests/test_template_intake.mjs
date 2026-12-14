@@ -9,7 +9,7 @@ const web = "https://github.com/kolehank/dscrawler-templates";
 const winner = { login: "alice", id: 11 };
 const loser = { login: "bob", id: 12 };
 const template = { templateId: "template-" + "c".repeat(64), title: "My template", sourceFork: "alice/renamed-fork" };
-const branch = "geefox-" + template.templateId;
+const branch = "dscrawler-template-" + template.templateId.slice("template-".length);
 const commit = "d".repeat(40);
 const bot = { id: 41898282, login: "github-actions[bot]" };
 const mark = (result, user = bot) => ({ user, body: "<!-- geefox-template-result-v1 -->\n" + JSON.stringify(result) });

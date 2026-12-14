@@ -352,7 +352,7 @@ async function withSyncedBase(request, upstream, account, fork, write) {
   const shared = (await request(`${UPSTREAM}/compare/${compare}?per_page=1`)).merge_base_commit?.sha;
   if (!/^[a-f\d]{40}$/.test(shared)) throw new TemplateShareError("fork_pending");
   // Only this short-lived, randomly named branch is synced. User changes on their default branch stay intact.
-  const staging = "geefox-share-base-" + randomBytes(16).toString("hex");
+  const staging = "dscrawler-share-base-" + randomBytes(16).toString("hex");
   const snapshot = await upstreamBase(request, upstream);
   let created = false;
   try {
@@ -562,7 +562,7 @@ export async function publishTemplate(request, account, template, appVersion, ve
   const update = template.operation === "update";
   if (update && template.ownerId !== account.id) throw new TemplateShareError("update_forbidden");
   if (update) template.sourceTree = gitTreeForFiles(template.files);
-  const branch = update ? "geefox-update-source-" + template.sourceTree : `geefox-${template.templateId}`;
+  const branch = update ? "dscrawler-update-source-" + template.sourceTree : "dscrawler-review-" + template.fingerprint;
   const controller = new AbortController();
   const read = async (path) => request(path, { signal: controller.signal });
   const preflight = Promise.all([
@@ -575,7 +575,7 @@ export async function publishTemplate(request, account, template, appVersion, ve
   let previousFork, firstIssues;
   try {
     if (update) {
-      const query = new URLSearchParams({ head: OWNER + ":geefox-update-" + template.templateId, base: upstream.default_branch, state: "open" });
+      const query = new URLSearchParams({ head: OWNER + ":dscrawler-update-" + template.templateId, base: upstream.default_branch, state: "open" });
       const open = (await read(UPSTREAM + "/pulls?" + query)).find((pull) => pull.head?.repo?.id === upstream.id);
       if (open) return { ...prResult(open), code: "update_pending" };
     } else {
