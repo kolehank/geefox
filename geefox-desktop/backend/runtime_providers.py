@@ -262,7 +262,7 @@ _CLEAN_ENV_EXACT_KEYS = frozenset({
     "PYTHONNOUSERSITE",
     "VIRTUAL_ENV",
 })
-_CLEAN_ENV_PREFIXES = ("ELECTRON_", "GEEFOX_", "UV_")
+_CLEAN_ENV_PREFIXES = ("ELECTRON_", "GEEFOX_", "DSCRAWLER_", "UV_")
 
 
 def _clean_user_browser_env() -> dict[str, str]:

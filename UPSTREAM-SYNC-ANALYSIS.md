@@ -161,3 +161,23 @@ template-update.mjs:4-5  /repos + https://gee-fox.github.io/geefox-templates/ind
 - i18n en/zh 键位对齐（touched 8 个语言包）✓；全仓 src/backend 无用户可见 GeeFox 残留 ✓
 
 **待办（P2）**：模板社区 `a276ce7`——按选择「先不上」，后续合入代码时默认隐藏「分享为模板/模板社区」入口；合入时注意 `gflow.v1.schema.json` 的 +15 与 `template-*` 全系文件全部硬编码 `gee-fox/geefox-templates` 与 OAuth。
+
+## 7. 复查结论（2026-12，P0+P1 完成后的独立审计）
+
+### 同步完整性 ✓
+
+- **逐提交文件覆盖**：`e102e9b` 13/13、`b2340bc` 35/35、`fdba83d` 18/18、`b77b9b7` 3/3 全量落库；`4454513` 16/20，缺失 4 个全部为刻意跳过（`docs/releases/v0.0.6.md`、`updater.py`/`package.json`/`updatePreferences.ts` 版本号）。
+- **逐字节一致验证**：用「上游无模板参考树」（4454513 + b2340bc + fdba83d + b77b9b7，经 `git apply` 重建）与 HEAD 逐文件对比，以下文件 **0 差异**：`context_manager.py`、`vision_probe.py`、`server/sessions.py`、`engine/sse.ts`、`WorkflowRunControls.tsx`、`test_agent_resilience.py`、`test_active_run_control.py` 等。
+- **残留差异全部归因**：`git diff HEAD b77b9b7` 的每一处差异均属于三类之一——① a276ce7 模板内容（FlowCanvas/NodeInspector/DesktopApp 分享入口/`template-*.mjs`/desktop.css 629 行模板样式/en-US app.ts 模板文案/preload templateSharing/electron-builder template 文件清单等，按「先不上」选择正确缺席）；② 品牌化；③ 刻意偏差（`UPDATER_ENABLED` 门控、GitHub 链接移除、updater env 门控与错误文案、docs/版本号跳过）。**未发现功能内容丢失。**
+- 注意甄别陷阱：`git diff 4454513 b2340bc` 是累积 diff（含 a276ce7），曾使 `allow_default_profile`/`allow_default_target` 看起来像 b2340bc 内容——经 `git diff a276ce7 b2340bc` 核实它们实为 a276ce7 引入，P2 再合。
+
+### 白标一致性环保 ✓（发现 1 处遗留缺陷：本次已修）
+
+- **已修复**：`geefox-desktop/backend/runtime_providers.py` 的 `_CLEAN_ENV_PREFIXES` 仍是上游的 `GEEFOX_`（我们的品牌清扫只改了相邻 docstring），导致 `DSCRAWLER_*` 变量（含 `DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN`）随 `_clean_user_browser_env()` 泄漏进用户浏览器子进程环境——已改为 `("ELECTRON_", "GEEFOX_", "DSCRAWLER_", "UV_")`（commit：见 git log）。
+- 健康端点/挑战头/proof 命名空间/环境变量名全部 `dscrawler-*`；协议 `dscrawler://`、IPC `dscrawler:*`、AppUserModelId `com.dscrawler.desktop`、productName/artifact `DsCrawler*` 一致；i18n en/zh 键位对齐；src/backend 无用户可见 `GeeFox` 残留（全仓 grep 验证）。
+- **已知边界（非本次引入，未改）**：`geefox-extension/` 浏览器扩展本体仍是 GeeFox 品牌（manifest 名、`chrome-extension://geefoxextension` origin、`logoKey`），与桌面端「DsCrawler 扩展」文案并存——依赖配对协议键，属独立工作流，需单独决策是否改名；`template-*`（P2）未合入故无影响。
+- version 保持 0.0.5（白标自管）；updater 的 `GITHUB_UNREACHABLE_ERROR` 文案为无 Github 字样的白标版；`electron-builder.yml` copyright 行被移除（白标不署上游作者）。
+
+### 测试基线
+
+agent 41 通过；actuator 83 通过（2 预存失败：CloakBrowser 环境类）；desktop pytest 86 通过 + node --test `test_service_health.mjs` 3 通过（2 预存失败：runtime priority / extension bridge 适配，在 5a1c926 基线即存在）；orchestrator `tsc --noEmit` 干净。全仓无冲突标记。
