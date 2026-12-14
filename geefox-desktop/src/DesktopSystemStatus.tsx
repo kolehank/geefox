@@ -2,15 +2,20 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRightLeft, ChevronDown } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { useI18n } from "@/i18n";
+import { systemHealthStatus } from "./serviceHealth";
 
-function StatusDot({ status }: { status: "healthy" | "partial" | "unavailable" }) {
+function indicatorState(online: boolean | null) {
+  return online === null ? "pending" : online ? "healthy" : "unavailable";
+}
+
+function StatusDot({ status }: { status: "healthy" | "partial" | "pending" | "unavailable" }) {
   return <span className="desktop-status-dot" data-status={status} aria-hidden="true" />;
 }
 
 export function DesktopSystemStatus({ actuatorOnline, agentOnline, runtimeReady, runtimeName, runtimeAvailability, onSwitchRuntime }: {
-  actuatorOnline: boolean;
-  agentOnline: boolean;
-  runtimeReady: boolean;
+  actuatorOnline: boolean | null;
+  agentOnline: boolean | null;
+  runtimeReady: boolean | null;
   runtimeName: string;
   runtimeAvailability: string;
   onSwitchRuntime: () => void;
@@ -20,9 +25,8 @@ export function DesktopSystemStatus({ actuatorOnline, agentOnline, runtimeReady,
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-  const ready = Number(actuatorOnline) + Number(agentOnline) + Number(runtimeReady);
-  const overall = ready === 3 ? "healthy" : ready === 0 ? "unavailable" : "partial";
-  const label = { healthy: t("正常"), partial: t("部分异常"), unavailable: t("全部异常") }[overall];
+  const overall = systemHealthStatus(actuatorOnline, agentOnline, runtimeReady);
+  const label = { healthy: t("正常"), partial: t("部分异常"), unavailable: t("全部异常"), pending: t("等待检测") }[overall];
 
   useEffect(() => {
     if (!open) return;
@@ -56,14 +60,15 @@ export function DesktopSystemStatus({ actuatorOnline, agentOnline, runtimeReady,
           {([["Actuator", actuatorOnline], ["Agent", agentOnline]] as const).map(([name, online]) => (
             <div className="desktop-system-status-row" key={name}>
               <dt>{t("{name}：", { name })}</dt>
-              <dd><StatusDot status={online ? "healthy" : "unavailable"} />{online ? t("在线") : t("离线")}</dd>
+              <dd><StatusDot status={indicatorState(online)} />{online === null ? t("等待检测") : online ? t("在线") : t("离线")}</dd>
             </div>
           ))}
           <div className="desktop-system-status-row desktop-system-runtime-row">
             <dt>{t("执行环境：")}</dt>
             <dd>
-              <StatusDot status={runtimeReady ? "healthy" : "unavailable"} />
+              <StatusDot status={indicatorState(runtimeReady)} />
               <span className="desktop-system-runtime-name" title={translateRuntimeMessage(runtimeAvailability)}>{translateRuntimeMessage(runtimeName)}</span>
+              {runtimeReady === null && <span>{runtimeAvailability}</span>}
               <StudioButton className="studio-icon-button" aria-label={t("切换执行环境")} title={t("切换执行环境")}
                 onClick={() => { setOpen(false); onSwitchRuntime(); }}><ArrowRightLeft size={14} aria-hidden="true" /></StudioButton>
             </dd>

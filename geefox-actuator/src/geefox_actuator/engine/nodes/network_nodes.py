@@ -38,6 +38,24 @@ def _parse_json_obj(val: Any) -> dict[str, Any]:
     return {}
 
 
+def _decode_http_response(
+    response: httpx.Response, response_type: str, content_type: str, jmes_expr: str,
+) -> tuple[Any, str, Any]:
+    json_val: Any = None
+    if response_type == "json":
+        json_val = response.json()
+    elif response_type != "text" and ("json" in content_type or response.text.lstrip().startswith(("{", "["))):
+        try:
+            json_val = response.json()
+        except ValueError:
+            pass
+    text_val = response.text
+    data_val = json_val if json_val is not None else text_val
+    if jmes_expr and json_val is not None:
+        data_val = jmespath.search(jmes_expr, json_val)
+    return json_val, text_val, data_val
+
+
 async def exec_net_http_request(
     node: GFlowNode,
     session: BrowserSession,
@@ -154,16 +172,16 @@ async def exec_net_http_request(
     jmes_expr = str(resolve_value(cfg.get("jmespath", ""), scope) or "").strip()
 
     t0 = time.perf_counter()
-    async with (
-        httpx_proxy_url(proxy_spec) as effective_proxy,
-        httpx.AsyncClient(
+    async with httpx_proxy_url(proxy_spec) as effective_proxy:
+        client = await asyncio.to_thread(
+            httpx.AsyncClient,
             timeout=timeout_s,
             follow_redirects=follow_redirects,
             verify=verify_ssl,
             proxy=effective_proxy,
-        ) as client,
-    ):
-        resp = await client.request(method, target_url, **req_kwargs)
+        )
+        async with client:
+            resp = await client.request(method, target_url, **req_kwargs)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     ctype = (resp.headers.get("content-type") or "").lower()
@@ -177,30 +195,12 @@ async def exec_net_http_request(
 
     if response_type == "artifact" or (response_type == "auto" and is_binary_ctype):
         url_name = Path(urlsplit(str(resp.url)).path).name or "download.bin"
-        artifact_meta = session.artifacts.save_bytes(resp.content, url_name, mime_type=ctype.split(";")[0].strip() or None)
-    elif response_type == "json":
-        json_val = resp.json()
-        text_val = resp.text
-    elif response_type == "text":
-        text_val = resp.text
+        artifact_meta = await session.artifacts.save_bytes_async(
+            resp.content, url_name, mime_type=ctype.split(";")[0].strip() or None,
+        )
+        data_val = artifact_meta
     else:
-        if "json" in ctype:
-            try:
-                json_val = resp.json()
-            except ValueError:
-                pass
-        else:
-            stripped = resp.text.lstrip()
-            if stripped.startswith(("{", "[")):
-                try:
-                    json_val = resp.json()
-                except ValueError:
-                    pass
-        text_val = resp.text
-
-    data_val: Any = json_val if json_val is not None else (artifact_meta if artifact_meta is not None else text_val)
-    if jmes_expr and json_val is not None:
-        data_val = jmespath.search(jmes_expr, json_val)
+        json_val, text_val, data_val = await asyncio.to_thread(_decode_http_response, resp, response_type, ctype, jmes_expr)
 
     return {
         "status": resp.status_code,

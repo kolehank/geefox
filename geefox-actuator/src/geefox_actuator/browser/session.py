@@ -182,13 +182,29 @@ class ArtifactStore:
         self._records: list[dict[str, Any]] = []
 
     def save_bytes(self, data: bytes, filename: str, mime_type: str | None = None) -> dict[str, Any]:
+        meta = self._write_bytes(data, filename, mime_type)
+        self._records.append(meta)
+        return meta
+
+    async def save_bytes_async(self, data: bytes, filename: str, mime_type: str | None = None) -> dict[str, Any]:
+        write = asyncio.create_task(asyncio.to_thread(self._write_bytes, data, filename, mime_type))
+        try:
+            meta = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            # Finish registering the file before the caller closes or merges the session.
+            self._records.append(await write)
+            raise
+        self._records.append(meta)
+        return meta
+
+    def _write_bytes(self, data: bytes, filename: str, mime_type: str | None) -> dict[str, Any]:
         safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", filename) or "artifact.bin"
         artifact_id = f"{uuid.uuid4().hex[:10]}_{safe_name}"
         dest = self.root_dir / artifact_id
         dest.write_bytes(data)
         sha256 = hashlib.sha256(data).hexdigest()
         guessed_mime = mime_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
-        meta = {
+        return {
             "artifactId": artifact_id,
             "filename": safe_name,
             "path": str(dest),
@@ -198,8 +214,6 @@ class ArtifactStore:
             "sha256": sha256,
             "createdAt": utc_now_iso(),
         }
-        self._records.append(meta)
-        return meta
 
     def export_dataset(
         self,

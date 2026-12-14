@@ -45,7 +45,7 @@ export interface DesktopUpdaterState {
   error: string | null;
   errorDetail: string | null;
   checkedAt: string | null;
-  activeTaskCount: number;
+  activeTaskCount?: number;
 }
 
 export interface DesktopUpdateRuntimeInfo {

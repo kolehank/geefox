@@ -15,6 +15,7 @@ import zipfile
 
 from fastapi.testclient import TestClient
 import httpx
+import jmespath
 import openpyxl
 from pypdf import PdfWriter
 import pytest
@@ -488,7 +489,7 @@ async def test_io_cache_sqlite_probe_and_legacy_schema_migration(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_net_http_request_profile_artifact_and_multipart(tmp_path: Path):
+async def test_net_http_request_profile_artifact_and_multipart(tmp_path: Path, monkeypatch):
     srv, base_url, received = _start_mock_server()
     try:
         nm = NodeManagerStore(tmp_path / "nm")
@@ -539,8 +540,26 @@ async def test_net_http_request_profile_artifact_and_multipart(tmp_path: Path):
                 {"id": "e3", "source": "get_bin", "target": "upload"},
             ],
         }
-        res = await runner.run(wf, session=session)
+        transport = httpx.ASGITransport(app=create_actuator_app(str(tmp_path / "health")))
+        async with httpx.AsyncClient(transport=transport, base_url="http://local") as health:
+            loop = asyncio.get_running_loop()
+            event_loop_thread = threading.get_ident()
+            probed_stages = []
+
+            def probe_during(stage, operation):
+                def guarded(*args, **kwargs):
+                    assert threading.get_ident() != event_loop_thread
+                    response = asyncio.run_coroutine_threadsafe(health.get("/health"), loop).result(timeout=5)
+                    assert response.json()["service"] == "geefox-actuator"
+                    probed_stages.append(stage)
+                    return operation(*args, **kwargs)
+                return guarded
+
+            monkeypatch.setattr(jmespath, "search", probe_during("filter", jmespath.search))
+            monkeypatch.setattr(session.artifacts, "_write_bytes", probe_during("file", session.artifacts._write_bytes))
+            res = await runner.run(wf, session=session)
         assert res.status == "completed", res.error
+        assert probed_stages == ["filter", "file"]
         by_id = {t.nodeId: t.output for t in res.traces}
         assert by_id["get_items"]["data"] == "Alpha News"
         assert received["items"][0]["auth"] == "Bearer tok-abc-123"

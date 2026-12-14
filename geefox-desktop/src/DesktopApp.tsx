@@ -7,6 +7,7 @@ import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
 import { WindowControls } from "./WindowControls";
 import { DesktopNotice, SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { DesktopSystemStatus } from "./DesktopSystemStatus";
+import { watchServiceHealth, type DesktopService } from "./serviceHealth";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
 import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
@@ -204,20 +205,11 @@ async function requireSuccess(response: Response, fallback: string) {
       : t("{message}（HTTP {status}）", { message: t(fallback), status: response.status }),
   );
 }
-
-async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
-  try {
-    const response = await fetch(`/api/${service}/health`, { signal, cache: "no-store" });
-    return response.ok && (await response.json()).service === `dscrawler-${service}`;
-  } catch {
-    return false;
-  }
-}
-
 export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBootstrapPayload | null }) {
   const { t, locale, formatDateTime, translateRuntimeMessage } = useI18n();
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
+  const [checkedServices, setCheckedServices] = useState({ actuator: false, agent: false });
   const activeWorkflowId = useWorkflowStore((s) => s.workflow.id);
   const currentWorkflow = useWorkflowStore((s) => s.workflow);
   const activeAgentWorkflowIds = useWorkflowStore((s) => s.activeAgentWorkflowIds);
@@ -288,7 +280,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [versionJumpInfo, setVersionJumpInfo] = useState<{ previousVersion: string; currentVersion: string } | null>(null);
   const promptedUpdateVersionsRef = useRef<Set<string>>(new Set());
-  const autoUpdateCheckedRef = useRef(false);
+  const updateCheckedThisSession = useRef(false);
   const prevUpdateStatusRef = useRef<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(
     () => initialBootstrap?.storageStatus ?? null,
@@ -599,23 +591,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [refreshTaskRows, refreshTaskTotals, hasActiveTasks, taskPage, taskQuery, taskStatus, taskRevision]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    let timer: number;
-    const check = async () => {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]);
-      const [actuator, agent] = await Promise.all([
-        serviceOnline("actuator", signal),
-        serviceOnline("agent", signal),
-      ]);
-      if (!controller.signal.aborted) {
-        useWorkflowStore.getState().setServiceHealth(actuator, agent);
-        timer = window.setTimeout(check, actuator && agent ? 3500 : 800);
-      }
+    const report = (service: DesktopService, online: boolean) => {
+      const state = useWorkflowStore.getState();
+      if (service === "actuator" && state.actuatorOnline !== online) state.setServiceHealth(online, state.agentOnline);
+      if (service === "agent" && state.agentOnline !== online) state.setServiceHealth(state.actuatorOnline, online);
+      setCheckedServices(previous => previous[service] ? previous : { ...previous, [service]: true });
     };
-    void check();
+    const stopActuator = watchServiceHealth("actuator", online => report("actuator", online));
+    const stopAgent = watchServiceHealth("agent", online => report("agent", online));
     return () => {
-      controller.abort();
-      window.clearTimeout(timer);
+      stopActuator();
+      stopAgent();
     };
   }, []);
 
@@ -1374,6 +1360,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
 
   const handleCheckForUpdates = useCallback(async (source: "auto" | "manual", overrideNetwork?: UpdateNetworkMode) => {
     if (!UPDATER_ENABLED) return;
+    if (source === "auto" && updateCheckedThisSession.current) return;
+    updateCheckedThisSession.current = true;
     const mode = overrideNetwork ?? updatePrefs.networkMode;
     setUpdateState((prev) => ({
       status: "checking",
@@ -1392,10 +1380,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       error: null,
       errorDetail: null,
       checkedAt: prev?.checkedAt ?? null,
-      activeTaskCount: prev?.activeTaskCount ?? 0,
     }));
     try {
-      const resp = await fetch("/api/actuator/desktop/updater/check", {
+      const resp = await fetch("/api/actuator/desktop/updater/check?includeActiveTasks=false", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1451,7 +1438,6 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         error: t("检查更新失败，无法连接更新源"),
         errorDetail: "Unable to reach desktop update endpoint.",
         checkedAt: new Date().toISOString(),
-        activeTaskCount: 0,
       };
       setUpdateState(errState);
       if (source === "manual") setUpdateModalOpen(true);
@@ -1462,8 +1448,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   handleCheckForUpdatesRef.current = handleCheckForUpdates;
 
   useEffect(() => {
-    if (!UPDATER_ENABLED || !actuatorOnline || !updateRuntimeReady || autoUpdateCheckedRef.current) return;
-    autoUpdateCheckedRef.current = true;
+    if (!UPDATER_ENABLED || !actuatorOnline || !updateRuntimeReady || updateCheckedThisSession.current) return;
     if (!shouldAutoCheckUpdates(readDesktopUpdatePreferences())) return;
     const timer = window.setTimeout(() => {
       if (!shouldAutoCheckUpdates(readDesktopUpdatePreferences())) return;
@@ -1485,27 +1470,37 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
 
   useEffect(() => {
     const status = updateState?.status;
-    if (status !== "checking" && status !== "downloading" && status !== "verifying") return;
-    let cancelled = false;
-    const timer = window.setInterval(async () => {
+    if (status !== "downloading" && status !== "verifying") return;
+    const controller = new AbortController();
+    let timer: number;
+    const poll = async () => {
       try {
-        const resp = await fetch("/api/actuator/desktop/updater/state", { cache: "no-store" });
-        if (!resp.ok || cancelled) return;
-        const data = (await resp.json()) as DesktopUpdaterState;
-        if (!cancelled) setUpdateState(data);
+        const resp = await fetch("/api/actuator/desktop/updater/state?includeActiveTasks=false", {
+          cache: "no-store",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (resp.ok && !controller.signal.aborted) {
+          const progress = (await resp.json()) as DesktopUpdaterState;
+          if (!controller.signal.aborted) {
+            setUpdateState((current) => current?.status === status ? progress : current);
+          }
+        }
       } catch {
-        // Poll will retry on next interval.
+        // Keep the last progress until the next successful poll.
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(poll, 500);
       }
-    }, 350);
+    };
+    timer = window.setTimeout(poll, 500);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      controller.abort();
+      window.clearTimeout(timer);
     };
   }, [updateState?.status]);
 
   const handleStartUpdateDownload = useCallback(async () => {
     setUpdateToastDismissed(false);
-    const resp = await fetch("/api/actuator/desktop/updater/download", {
+    const resp = await fetch("/api/actuator/desktop/updater/download?includeActiveTasks=false", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ networkMode: updatePrefs.networkMode }),
@@ -1523,7 +1518,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [updatePrefs.networkMode, t, translateRuntimeMessage]);
 
   const handleCancelUpdateDownload = useCallback(async () => {
-    const resp = await fetch("/api/actuator/desktop/updater/cancel", { method: "POST" });
+    const resp = await fetch("/api/actuator/desktop/updater/cancel?includeActiveTasks=false", { method: "POST" });
     const data = await resp.json().catch(() => null);
     if (resp.ok && data) setUpdateState(data as DesktopUpdaterState);
   }, []);
@@ -1572,35 +1567,34 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [updateRuntime.installKind, t, translateRuntimeMessage]);
 
   const handleRequestInstallUpdate = useCallback(async () => {
-    let latestState = updateState;
     try {
       const resp = await fetch("/api/actuator/desktop/updater/state", { cache: "no-store" });
-      if (resp.ok) {
-        latestState = (await resp.json()) as DesktopUpdaterState;
-        setUpdateState(latestState);
+      await requireSuccess(resp, t("任务列表读取失败"));
+      const latestState = (await resp.json()) as DesktopUpdaterState;
+      setUpdateState(latestState);
+      if (latestState.status !== "ready" || !latestState.installerPath) return;
+      if (typeof latestState.activeTaskCount !== "number") throw new Error(t("任务列表读取失败"));
+      if (latestState.activeTaskCount > 0) {
+        setActiveTasksConfirm({ visible: true, activeTaskCount: latestState.activeTaskCount, stopping: false });
+        return;
       }
-    } catch {
-      // Fallback to last known state if endpoint temporarily unavailable.
+      await performInstallUpdate(latestState.installerPath);
+    } catch (err) {
+      setOperationNotice({
+        state: "error", title: t("启动更新安装失败"),
+        detail: err instanceof Error ? translateRuntimeMessage(err.message) : String(err),
+      });
     }
-    const installerPath = latestState?.installerPath ?? null;
-    if (!installerPath) return;
-    const fallbackActiveCount =
-      taskResult.stats.running + (taskResult.stats.queued ?? 0) + (taskResult.stats.paused ?? 0);
-    const liveActiveCount = latestState?.activeTaskCount ?? fallbackActiveCount;
-    if (liveActiveCount > 0) {
-      setActiveTasksConfirm({ visible: true, activeTaskCount: liveActiveCount, stopping: false });
-      return;
-    }
-    await performInstallUpdate(installerPath);
-  }, [performInstallUpdate, taskResult.stats.paused, taskResult.stats.queued, taskResult.stats.running, updateState]);
+  }, [performInstallUpdate, t, translateRuntimeMessage]);
 
   const handleConfirmStopTasksAndUpdate = useCallback(async () => {
     setActiveTasksConfirm((prev) => ({ ...prev, stopping: true }));
     try {
-      await fetch("/api/actuator/desktop/tasks/stop-all", { method: "POST" });
+      const resp = await fetch("/api/actuator/desktop/tasks/stop-all", { method: "POST" });
+      await requireSuccess(resp, t("停止任务失败"));
       reloadTasks((rev) => rev + 1);
       setActiveTasksConfirm({ visible: false, activeTaskCount: 0, stopping: false });
-      await performInstallUpdate(updateState?.installerPath ?? null);
+      await handleRequestInstallUpdate();
     } catch (err) {
       setActiveTasksConfirm((prev) => ({ ...prev, stopping: false }));
       setOperationNotice({
@@ -1609,7 +1603,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         detail: err instanceof Error ? translateRuntimeMessage(err.message) : String(err),
       });
     }
-  }, [performInstallUpdate, reloadTasks, updateState?.installerPath, t, translateRuntimeMessage]);
+  }, [handleRequestInstallUpdate, reloadTasks, t, translateRuntimeMessage]);
 
   const handleSetDefaultRuntime = async (runtimeId: string) => {
     const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/default`, {
@@ -1685,7 +1679,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     : activeRuntime.connectionMode === "connect" ? (activeRuntime.probe?.status === "online" ? "connected" : "connecting")
     : activeRuntime.installation?.configuredPathMissing ? "path_missing"
     : activeRuntime.installation?.installed ? "installed" : "not_installed";
-  const runtimeReady = runtimeStatus === "connected" || runtimeStatus === "installed";
+  const runtimeReady = runtimeStatus === "pending" || runtimeStatus === "connecting" ? null
+    : runtimeStatus === "connected" || runtimeStatus === "installed";
   const runtimeAvailability = {
     pending: t("等待检测"),
     probe_error: t("环境检测未通过"),
@@ -1870,7 +1865,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   )}
                 </StudioButton>
               ))}
-              <DesktopSystemStatus actuatorOnline={actuatorOnline} agentOnline={agentOnline} runtimeReady={runtimeReady}
+              <DesktopSystemStatus actuatorOnline={actuatorOnline || (checkedServices.actuator ? false : null)}
+                agentOnline={agentOnline || (checkedServices.agent ? false : null)} runtimeReady={runtimeReady}
                 runtimeName={activeRuntime?.name || t("未选择")} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
               <StudioButton
                 className="studio-icon-button theme-switch"

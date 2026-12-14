@@ -368,13 +368,17 @@ def create_actuator_app(
             "activeSessions": list(hub.sessions.keys()),
         }
 
+    async def node_catalog() -> dict[str, Any]:
+        async with node_manager.runtime_status_snapshot():
+            return registry.catalog(node_manager)
+
     @app.get("/protocol/node-specs")
     async def node_specs() -> dict[str, Any]:
-        return registry.catalog(node_manager)
+        return await node_catalog()
 
     @app.get("/node-manager/packages")
     async def list_managed_packages() -> dict[str, Any]:
-        cat = registry.catalog(node_manager)
+        cat = await node_catalog()
         return {
             "categories": cat["categories"],
             "packages": cat["packages"],
@@ -388,7 +392,7 @@ def create_actuator_app(
             node_manager.set_package_enabled(package_id, req.enabled)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return {"catalog": registry.catalog(node_manager)}
+        return {"catalog": await node_catalog()}
 
     @app.patch("/node-manager/nodes/{node_type}/enabled")
     async def toggle_managed_node(node_type: str, req: EnabledToggleRequest) -> dict[str, Any]:
@@ -396,7 +400,7 @@ def create_actuator_app(
             node_manager.set_node_enabled(node_type, req.enabled)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return {"catalog": registry.catalog(node_manager)}
+        return {"catalog": await node_catalog()}
 
     @app.put("/node-manager/configs/{target_id}/profiles/{profile_id}")
     async def save_managed_profile(target_id: str, profile_id: str, req: ProfileSaveRequest) -> dict[str, Any]:
@@ -414,12 +418,12 @@ def create_actuator_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"profile": saved, "catalog": registry.catalog(node_manager)}
+        return {"profile": saved, "catalog": await node_catalog()}
 
     @app.delete("/node-manager/configs/{target_id}/profiles/{profile_id}")
     async def delete_managed_profile(target_id: str, profile_id: str) -> dict[str, Any]:
         node_manager.delete_profile(target_id, profile_id)
-        return {"catalog": registry.catalog(node_manager)}
+        return {"catalog": await node_catalog()}
 
     @app.post("/node-manager/configs/{target_id}/test")
     async def test_managed_profile(target_id: str, req: ProfileTestRequest) -> dict[str, Any]:
@@ -427,7 +431,7 @@ def create_actuator_app(
             result = await node_manager.test_profile(target_id, req.values, profile_id=req.profileId)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {**result, "catalog": registry.catalog(node_manager)}
+        return {**result, "catalog": await node_catalog()}
 
     @app.get("/node-manager/cloak/profiles")
     async def list_cloak_profiles() -> dict[str, Any]:
@@ -549,7 +553,7 @@ def create_actuator_app(
             "packageId": req.bundle.manifest.id,
             "version": req.bundle.manifest.version,
             "nodeTypes": node_types,
-            "catalog": registry.catalog(node_manager),
+            "catalog": await node_catalog(),
         }
 
     @app.post("/node-packages/v2/test")
@@ -663,7 +667,7 @@ def create_actuator_app(
     async def remove_bundle(package_id: str) -> dict[str, Any]:
         if not registry.remove_bundle(package_id):
             raise HTTPException(404, "找不到要卸载的自定义节点包。")
-        return {"deleted": package_id, "catalog": registry.catalog(node_manager)}
+        return {"deleted": package_id, "catalog": await node_catalog()}
 
     async def read_any_package(request: Request) -> NodePackage | NodeBundleV2:
         data = bytearray()
@@ -729,7 +733,7 @@ def create_actuator_app(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         key = loaded.bundle_key if isinstance(loaded, NodeBundleV2) else loaded.type
-        return {"type": key, "nodeTypes": node_types, "catalog": registry.catalog(node_manager)}
+        return {"type": key, "nodeTypes": node_types, "catalog": await node_catalog()}
 
     @app.get("/node-packages/schema")
     async def node_package_schema() -> dict[str, Any]:
@@ -749,7 +753,7 @@ def create_actuator_app(
             registry.remove(node_type)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
-        return registry.catalog(node_manager)
+        return await node_catalog()
 
     @app.post("/node-packages/test")
     async def test_node_package(req: PackageTrialRequest) -> dict[str, Any]:

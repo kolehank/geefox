@@ -4,6 +4,7 @@
 
 import "./i18n/en-US";
 import { t } from "@/i18n";
+import { serviceOnline } from "./serviceHealth";
 import type { DesktopRuntimeProfile, DesktopTaskStats, DesktopTaskSummary, PendingTaskCheckpoint } from "./DesktopViews";
 import type {
   DesktopScheduleRecord,
@@ -149,18 +150,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function probeServiceHealth(service: "actuator" | "agent", timeoutMs: number): Promise<boolean> {
-  try {
-    const response = await fetch(`/api/${service}/health`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return response.ok && (await response.json()).service === `dscrawler-${service}`;
-  } catch {
-    return false;
-  }
-}
-
 interface LiveBootstrapResult {
   payload: InitialBootstrapPayload | null;
   actuatorOnline: boolean;
@@ -198,7 +187,7 @@ async function waitForLiveBootstrap(
         const fromCache = response.headers.get("X-Geefox-Source") === "cache";
         const json = await response.json();
         lastPayload = { ...json, fromLive: !fromCache };
-        if (!fromCache && (await probeServiceHealth("actuator", 1500))) {
+        if (!fromCache && (await serviceOnline("actuator", AbortSignal.timeout(1500)))) {
           return { payload: lastPayload, actuatorOnline: true };
         }
       }
@@ -215,7 +204,7 @@ async function waitForAgentReady(
   onStage: (pct: number, text: string) => void,
 ): Promise<boolean> {
   if (!isDesktopProtocol) {
-    return await probeServiceHealth("agent", 800);
+    return await serviceOnline("agent", AbortSignal.timeout(800));
   }
   const deadline = performance.now() + maxWaitMs;
   while (performance.now() < deadline) {
@@ -229,7 +218,7 @@ async function waitForAgentReady(
         if (agentStage === "failed") return false;
         if (agentStage === "listening") {
           onStage(90, t("正在等待 Agent 就绪"));
-          if (await probeServiceHealth("agent", 2000)) return true;
+          if (await serviceOnline("agent", AbortSignal.timeout(2000))) return true;
         } else {
           onStage(82, t("正在启动 Agent 服务"));
         }

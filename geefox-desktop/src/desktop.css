@@ -265,6 +265,7 @@
 .desktop-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .desktop-status-dot[data-status="healthy"] { background: var(--success); }
 .desktop-status-dot[data-status="partial"] { background: #d99b22; }
+.desktop-status-dot[data-status="pending"] { background: var(--muted); }
 .desktop-system-status-panel {
   position: absolute;
   inset-block-start: calc(100% + 8px);

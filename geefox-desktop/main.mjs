@@ -541,6 +541,8 @@ function isTcpPortOpen(port, host = "127.0.0.1", timeoutMs = 180) {
 
 let backendCheckPromise = null;
 let backendReadyLogged = false;
+let backendProbeTimeouts = 0;
+let verifiedBackendPid = 0;
 let lastHealthError = "";
 async function isDesktopBackendAlive() {
   const status = readBackendBootStage();
@@ -553,12 +555,16 @@ async function isDesktopBackendAlive() {
     try {
       const challenge = randomUUID().replaceAll("-", "");
       const proof = createHmac("sha256", desktopShutdownToken).update(`dscrawler-desktop:${challenge}`).digest("hex");
-      const resp = await fetch(`${localOrigin(status.port)}/desktop/health`, {
+      const resp = await fetch(`${localOrigin(status.port)}/desktop/ready`, {
         headers: { "X-Dscrawler-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
       });
       const info = resp.ok ? await resp.json() : null;
-      backendReady = info?.service === "dscrawler-desktop" && info.proof === proof;
+      backendProbeTimeouts = 0;
+      const current = readBackendBootStage();
+      backendReady = info?.service === "dscrawler-desktop" && info.proof === proof &&
+        current?.stage === "listening" && current.pid === status.pid && current.port === status.port;
       if (backendReady) {
+        verifiedBackendPid = status.pid;
         backendPort = status.port;
         lastHealthError = "";
         if (!backendReadyLogged) {
@@ -569,7 +575,11 @@ async function isDesktopBackendAlive() {
       }
       return backendReady;
     } catch (error) {
-      backendReady = false;
+      // Retry one missed deadline promptly while the same verified child is still running.
+      // Callers requiring a fresh ownership check still receive false.
+      if (error?.name !== "TimeoutError" || status.pid !== verifiedBackendPid ||
+          !backendProcess || !workerIsRunning(backendProcess) ||
+          backendPort !== status.port || ++backendProbeTimeouts >= 2) backendReady = false;
       const msg = error instanceof Error ? error.message : String(error);
       if (msg !== lastHealthError) {
         lastHealthError = msg;
@@ -869,7 +879,11 @@ function readBackendBootStage() {
 
 function readAgentPort() {
   const state = readBootStatus(agentStatusPath);
-  return state?.stage === "listening" && state.pid && state.pid === agentProcess?.pid ? state.port : 0;
+  if (state?.stage !== "listening" || !state.pid || !agentProcess || !workerIsRunning(agentProcess)) return 0;
+  // On Windows a venv launcher stays alive while its child interpreter owns the port.
+  // This is a candidate only; verifyAgentPort authenticates it before any request.
+  if (state.pid !== agentProcess.pid && (process.platform !== "win32" || !isProcessRunning(state.pid))) return 0;
+  return state.port;
 }
 
 function readAgentBootStage() {
@@ -882,15 +896,21 @@ function readAgentBootStage() {
   return "waiting";
 }
 
-async function shutdownOwnedAgent(timeoutMs) {
+async function verifyAgentPort(signal) {
+  const worker = agentProcess;
   const port = readAgentPort();
-  if (!port) return null;
+  if (!port) return 0;
   const challenge = randomUUID().replaceAll("-", "");
   const proof = createHmac("sha256", agentShutdownToken).update(`dscrawler-desktop-agent:${challenge}`).digest("hex");
   const health = await fetch(`${localOrigin(port)}/__desktop__/health`, {
-    headers: { "X-Dscrawler-Agent-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+    headers: { "X-Dscrawler-Agent-Challenge": challenge }, redirect: "error", signal,
   });
-  if (!health.ok || (await health.json()).proof !== proof) return null;
+  return health.ok && (await health.json()).proof === proof && worker === agentProcess && readAgentPort() === port ? port : 0;
+}
+
+async function shutdownOwnedAgent(timeoutMs) {
+  const port = await verifyAgentPort(AbortSignal.timeout(timeoutMs));
+  if (!port) return null;
   return fetch(`${localOrigin(port)}/__desktop__/shutdown`, {
     method: "POST", headers: { "X-Dscrawler-Agent-Shutdown": agentShutdownToken },
     redirect: "error", signal: AbortSignal.timeout(timeoutMs),
@@ -1225,8 +1245,24 @@ function registerGeefoxProtocol() {
       if (dataMigrationRunning) {
         return Response.json({ detail: mt("migratingWait") }, { status: 503 });
       }
+      if (reqPath === "/api/agent/health" && request.method === "GET") {
+        try {
+          const signal = AbortSignal.timeout(2500);
+          const port = await verifyAgentPort(signal);
+          if (port) {
+            const resp = await fetch(`${localOrigin(port)}/health`, { redirect: "error", signal });
+            const data = await resp.json();
+            if (resp.ok && data.service === "geefox-agent" && !agentReadyLogged) {
+              agentReadyLogged = true;
+              recordBootBench("AGENT_READY_MS");
+            }
+            return Response.json(data, { status: resp.status });
+          }
+        } catch { /* The Agent check is independent of the desktop backend. */ }
+        return Response.json({ status: "offline" }, { status: 503 });
+      }
       const isBootstrapGet = reqPath.endsWith("/desktop/bootstrap") && request.method === "GET";
-      const isHealthGet = (reqPath === "/api/actuator/health" || reqPath === "/api/agent/health") && request.method === "GET";
+      const isHealthGet = reqPath === "/api/actuator/health" && request.method === "GET";
 
       // Fast <1ms short-circuit while Python sidecar is still cold-starting (avoids Windows loopback ECONNREFUSED stalls)
       if (!backendReady) {
@@ -1275,11 +1311,6 @@ function registerGeefoxProtocol() {
           }
         }
         const resp = await fetch(target, init);
-        if (resp.ok) backendReady = true;
-        if (reqPath === "/api/agent/health" && resp.ok && !agentReadyLogged) {
-          agentReadyLogged = true;
-          recordBootBench("AGENT_READY_MS");
-        }
         if (resp.ok && isBootstrapGet) {
           const text = await resp.text();
           writeCachedBootstrapJson(text);
@@ -1302,8 +1333,6 @@ function registerGeefoxProtocol() {
           headers: outHeaders,
         });
       } catch (err) {
-        const stillUp = await isTcpPortOpen(backendPort, "127.0.0.1", 120);
-        if (!stillUp) backendReady = false;
         if (isBootstrapGet) {
           return new Response(readCachedBootstrapJson(), {
             status: 200,

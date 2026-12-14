@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import ctypes
 from ctypes import wintypes
@@ -17,7 +19,7 @@ import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
 import time
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 from urllib.parse import urlsplit
 import uuid
 
@@ -755,6 +757,7 @@ class NodeManagerStore:
         self._custom_node_bindings: dict[str, tuple[str, bool, str, str | None]] = {}
         self._custom_probes: dict[str, tuple[Any, Any]] = {}
         self._runtime_status_provider: Callable[[], dict[str, Any]] | None = None
+        self._runtime_snapshot: ContextVar[dict[str, Any] | None] = ContextVar("node_manager_runtime", default=None)
         self._migrate_notification_webhooks()
 
     def _migrate_notification_webhooks(self) -> None:
@@ -818,7 +821,20 @@ class NodeManagerStore:
                 continue
         return False
 
+    @asynccontextmanager
+    async def runtime_status_snapshot(self) -> AsyncIterator[None]:
+        # A catalogue reads the same runtime for many nodes. Desktop may keep it in a remote DB.
+        status = await asyncio.to_thread(self.get_runtime_status)
+        token = self._runtime_snapshot.set(status)
+        try:
+            yield
+        finally:
+            self._runtime_snapshot.reset(token)
+
     def get_runtime_status(self) -> dict[str, Any]:
+        snapshot = self._runtime_snapshot.get()
+        if snapshot is not None:
+            return snapshot
         if self._runtime_status_provider is not None:
             raw = self._runtime_status_provider() or {}
             return {

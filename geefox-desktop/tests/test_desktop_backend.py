@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from hmac import digest
 import importlib.util
 import json
 import os
@@ -16,11 +17,12 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
+import httpx
 import pytest
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = DESKTOP_ROOT.parent
-for p in (DESKTOP_ROOT, REPO_ROOT / "geefox-actuator" / "src", REPO_ROOT / "geefox-agent" / "src"):
+for p in (DESKTOP_ROOT, REPO_ROOT / "dscrawler-actuator" / "src", REPO_ROOT / "geefox-agent" / "src"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
@@ -42,6 +44,75 @@ def wait_until(predicate, timeout: float = 4) -> None:
         if monotonic() >= deadline:
             pytest.fail("Timed out waiting for the Desktop queue")
         sleep(.025)
+
+
+def test_ready_and_actuator_respond_during_proxy_db_contention(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "health-test")
+    app = create_desktop_app(data_dir=tmp_path / "data")
+    store = app.state.desktop_store
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        original_write = store.bulk_set_proxies_enabled
+
+        def write(ids, enabled):
+            loop.call_soon_threadsafe(entered.set)
+            return original_write(ids, enabled)
+
+        monkeypatch.setattr(store, "bulk_set_proxies_enabled", write)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://desktop") as client:
+            created = await client.post("/desktop/proxies", json={"name": "local", "host": "127.0.0.1", "port": 8888})
+            proxy_id = created.json()["proxy"]["id"]
+            connection = sqlite3.connect(store.db_path)
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                mutation = asyncio.create_task(client.post("/desktop/proxies/batch/enabled",
+                                                           json={"ids": [proxy_id], "enabled": False}))
+                await asyncio.wait_for(entered.wait(), 2)
+                challenge = "a" * 32
+                ready = await client.get("/desktop/ready", headers={"X-Dscrawler-Desktop-Challenge": challenge})
+                proof = digest(b"health-test", f"dscrawler-desktop:{challenge}".encode(), "sha256").hex()
+                assert ready.json() == {"status": "ok", "service": "dscrawler-desktop", "proof": proof}
+                assert (await client.get("/api/actuator/health")).json()["service"] == "dscrawler-actuator"
+                assert not mutation.done()
+            finally:
+                connection.close()
+            assert (await mutation).json()["updated"] == 1
+            assert (await client.get("/desktop/ready", headers={"X-Dscrawler-Desktop-Challenge": "short"})).status_code == 403
+
+    asyncio.run(check())
+
+
+def test_catalog_slow_runtime_lookup_keeps_health_responsive(tmp_path) -> None:
+    app = create_desktop_app(data_dir=tmp_path / "data")
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = Event()
+        reads = 0
+
+        def runtime_status():
+            nonlocal reads
+            reads += 1
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3)
+            return {"cloakbrowserInstalled": True}
+
+        app.state.node_manager.set_runtime_status_provider(runtime_status)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://desktop") as client:
+            catalog = asyncio.create_task(client.get("/api/actuator/protocol/node-specs"))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                assert (await client.get("/desktop/ready")).status_code == 200
+                assert not catalog.done()
+            finally:
+                release.set()
+            assert (await catalog).status_code == 200
+            assert reads == 1
+
+    asyncio.run(check())
 
 
 def test_desktop_providers_and_api(tmp_path: Path) -> None:

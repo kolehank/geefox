@@ -10,6 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 DESKTOP_ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +119,56 @@ def test_updater_check_unreachable_github(tmp_path: Path, monkeypatch):
     )
     assert state["status"] == "error"
     assert state["error"] == GITHUB_UNREACHABLE_ERROR
+
+
+def test_cancel_during_slow_download_write_leaves_no_partial_file(tmp_path: Path, monkeypatch):
+    service = DesktopUpdaterService(tmp_path)
+    data = b"update" * 32768
+    url = "https://objects.githubusercontent.com/github-production-release-asset/v1/update.exe"
+    service._state["latest"] = {"version": "1", "asset": {"url": url, "file": "update.exe", "size": len(data)}}
+    loop_thread = threading.get_ident()
+    started = threading.Event()
+    release = threading.Event()
+    original_open = Path.open
+
+    def build_client(*args, **kwargs):
+        assert threading.get_ident() != loop_thread
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=data)))
+
+    class SlowFile:
+        def __init__(self, fp):
+            self.fp = fp
+
+        def write(self, chunk):
+            assert threading.get_ident() != loop_thread
+            started.set()
+            assert release.wait(5)
+            return self.fp.write(chunk)
+
+        def close(self):
+            self.fp.close()
+
+    def open_file(path, mode="r", *args, **kwargs):
+        fp = original_open(path, mode, *args, **kwargs)
+        return SlowFile(fp) if path.suffix == ".part" and "w" in mode else fp
+
+    monkeypatch.setattr(service, "_build_client", build_client)
+    monkeypatch.setattr(Path, "open", open_file)
+
+    async def download_and_cancel():
+        await service.start_download()
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            cancellation = asyncio.create_task(service.cancel_download())
+            await asyncio.sleep(0)
+            assert not cancellation.done()
+        finally:
+            release.set()
+        assert (await cancellation)["status"] == "available"
+        assert not (tmp_path / "updates" / "1" / "update.exe.part").exists()
+        assert not (tmp_path / "updates" / "1" / "update.exe").exists()
+
+    asyncio.run(download_and_cancel())
 
 
 def test_updater_resume_download_sha256_and_tamper_rejection(tmp_path: Path, monkeypatch):
@@ -255,6 +306,27 @@ def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
             body = chk.json()
             assert body["status"] == "available"
             assert body["activeTaskCount"] == 2
+
+            with monkeypatch.context() as patch:
+                def unexpected_query(*args, **kwargs):
+                    pytest.fail("Progress polling must only read the updater's in-memory snapshot")
+
+                patch.setattr(store, "task_page", unexpected_query)
+                patch.setattr(store, "active_task_count", unexpected_query)
+                progress = client.get("/api/actuator/desktop/updater/state?includeActiveTasks=false")
+                assert progress.status_code == 200
+                assert progress.json()["status"] == "available"
+                assert "activeTaskCount" not in progress.json()
+                checked = client.post(
+                    "/api/actuator/desktop/updater/check?includeActiveTasks=false",
+                    json={"currentVersion": "0.0.1", "targetKey": "win32-x64", "networkMode": "direct"},
+                )
+                assert checked.status_code == 200
+                assert checked.json()["status"] == "available"
+
+            for before, after in (("running", "pausing"), ("pausing", "paused")):
+                assert store.set_task_state("run_test_active_1", (before,), after)
+                assert client.get("/api/actuator/desktop/updater/state").json()["activeTaskCount"] == 2
 
             stop_resp = client.post("/api/actuator/desktop/tasks/stop-all")
             assert stop_resp.status_code == 200

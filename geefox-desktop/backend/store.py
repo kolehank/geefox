@@ -1503,6 +1503,12 @@ class DesktopStore:
             )
         return cleaned
 
+    def active_task_count(self) -> int:
+        table = self._db.t("task_runs")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"SELECT count(*) FROM {table} WHERE status IN ('queued', 'running', 'pausing', 'paused')").fetchone()
+            return int(row[0])
+
     def task_page(self, *, page: int = 1, page_size: int = 30, query: str = "", status: str | None = None) -> dict[str, Any]:
         query = query.strip().lower()
         tbl_tasks = self._db.t("task_runs")

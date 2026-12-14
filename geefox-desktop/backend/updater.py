@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import os
@@ -168,6 +169,7 @@ class DesktopUpdaterService:
         self.data_dir = Path(data_dir).resolve()
         self.updates_dir = self.data_dir / "updates"
         self._lock = asyncio.Lock()
+        self._download_file_lock = asyncio.Lock()
         self._download_task: asyncio.Task[None] | None = None
         self._cancel_requested = False
         self._state: dict[str, Any] = {
@@ -205,6 +207,11 @@ class DesktopUpdaterService:
             return httpx.AsyncClient(proxy=None, trust_env=False, follow_redirects=True, timeout=timeout)
         proxy_url = resolve_system_proxy()
         return httpx.AsyncClient(proxy=proxy_url, trust_env=True, follow_redirects=True, timeout=timeout)
+
+    async def _download_file_op(self, operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        # Cancellation must not close or delete a file while a worker is still writing or hashing it.
+        async with self._download_file_lock:
+            return await asyncio.to_thread(operation, *args, **kwargs)
 
     async def _fetch_manifest(self, client: httpx.AsyncClient, target_key: str) -> dict[str, Any]:
         override = (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip() or None
@@ -357,7 +364,7 @@ class DesktopUpdaterService:
 
         checked_at = datetime.now(timezone.utc).isoformat()
         try:
-            async with self._build_client(mode, download=False) as client:
+            async with await asyncio.to_thread(self._build_client, mode) as client:
                 release_info = await self._fetch_manifest(client, target_key)
         except Exception as exc:
             is_network_err = isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError))
@@ -392,12 +399,12 @@ class DesktopUpdaterService:
                 )
                 return self.snapshot()
 
-            dest = self._safe_installer_dest(remote_ver, release_info["asset"]["file"])
+            dest = await asyncio.to_thread(self._safe_installer_dest, remote_ver, release_info["asset"]["file"])
             expected_sha = release_info["asset"].get("sha256")
-            if dest.is_file():
+            if await asyncio.to_thread(dest.is_file):
                 matches = expected_sha is None or (await asyncio.to_thread(_sha256_file, dest)) == expected_sha
                 if matches:
-                    size = dest.stat().st_size
+                    size = (await asyncio.to_thread(dest.stat)).st_size
                     self._state.update(
                         {
                             "status": "ready",
@@ -409,7 +416,7 @@ class DesktopUpdaterService:
                         }
                     )
                     return self.snapshot()
-                dest.unlink(missing_ok=True)
+                await asyncio.to_thread(dest.unlink, missing_ok=True)
 
             self._state.update(
                 {
@@ -437,8 +444,8 @@ class DesktopUpdaterService:
             override = (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip() or None
             if not is_allowed_download_url(url, override):
                 raise ValueError("拦截到非官方受信任域名，已拒绝下载安装包。")
-            dest = self._safe_installer_dest(latest["version"], asset["file"])
-            if self._state.get("status") == "ready" and dest.is_file():
+            dest = await asyncio.to_thread(self._safe_installer_dest, latest["version"], asset["file"])
+            if self._state.get("status") == "ready" and await asyncio.to_thread(dest.is_file):
                 return self.snapshot()
 
             self._cancel_requested = False
@@ -465,7 +472,6 @@ class DesktopUpdaterService:
         url = str(asset["url"])
         expected_sha = asset.get("sha256")
         expected_size = int(asset.get("size") or 0)
-        dest.parent.mkdir(parents=True, exist_ok=True)
         part_path = Path(f"{dest}.part")
 
         try:
@@ -475,12 +481,16 @@ class DesktopUpdaterService:
                 async with self._lock:
                     self._state["retryAttempt"] = attempt
                 try:
-                    existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
+                    await self._download_file_op(dest.parent.mkdir, parents=True, exist_ok=True)
+                    try:
+                        existing_bytes = (await self._download_file_op(part_path.stat)).st_size
+                    except FileNotFoundError:
+                        existing_bytes = 0
                     req_headers = {"Range": f"bytes={existing_bytes}-"} if existing_bytes > 0 else {}
-                    async with self._build_client(network_mode, download=True) as client:
+                    async with await asyncio.to_thread(self._build_client, network_mode, download=True) as client:
                         async with client.stream("GET", url, headers=req_headers) as resp:
                             if resp.status_code == 416:
-                                part_path.unlink(missing_ok=True)
+                                await self._download_file_op(part_path.unlink, missing_ok=True)
                                 existing_bytes = 0
                                 resp.raise_for_status()
                             resp.raise_for_status()
@@ -499,13 +509,14 @@ class DesktopUpdaterService:
                             last_sample_at = time.monotonic()
                             last_sample_bytes = downloaded
                             file_mode = "ab" if append_mode else "wb"
-                            with part_path.open(file_mode) as fp:
+                            fp = await self._download_file_op(part_path.open, file_mode)
+                            try:
                                 async for chunk in resp.aiter_bytes(chunk_size=131072):
                                     if self._cancel_requested:
                                         return
                                     if not chunk:
                                         continue
-                                    fp.write(chunk)
+                                    await self._download_file_op(fp.write, chunk)
                                     downloaded += len(chunk)
                                     now = time.monotonic()
                                     elapsed = now - last_sample_at
@@ -519,6 +530,8 @@ class DesktopUpdaterService:
                                             self._state["totalBytes"] = max(total_bytes, downloaded)
                                             self._state["speedBytesPerSec"] = max(0, speed)
                                             self._state["percent"] = pct
+                            finally:
+                                await self._download_file_op(fp.close)
 
                     if self._cancel_requested:
                         return
@@ -529,14 +542,13 @@ class DesktopUpdaterService:
                         self._state["percent"] = 100
 
                     if expected_sha:
-                        actual_sha = await asyncio.to_thread(_sha256_file, part_path)
+                        actual_sha = await self._download_file_op(_sha256_file, part_path)
                         if actual_sha != expected_sha:
-                            part_path.unlink(missing_ok=True)
+                            await self._download_file_op(part_path.unlink, missing_ok=True)
                             raise ValueError("Checksum mismatch: 安装包 SHA-256 校验未通过，已自动删除损坏文件。")
 
-                    dest.unlink(missing_ok=True)
-                    part_path.replace(dest)
-                    final_size = dest.stat().st_size
+                    await self._download_file_op(part_path.replace, dest)
+                    final_size = downloaded
                     async with self._lock:
                         self._state.update(
                             {
@@ -571,25 +583,31 @@ class DesktopUpdaterService:
                         )
                     return
         except asyncio.CancelledError:
-            part_path.unlink(missing_ok=True)
+            await self._download_file_op(part_path.unlink, missing_ok=True)
             raise
 
     async def cancel_download(self) -> dict[str, Any]:
         task = self._download_task
         if task is None or task.done():
             return self.snapshot()
-        self._cancel_requested = True
-        task.cancel()
+        async with self._download_file_lock:
+            if task.done():
+                return self.snapshot()
+            if not self._cancel_requested:
+                self._cancel_requested = True
+                task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
         async with self._lock:
+            if task is not self._download_task:
+                return self.snapshot()
             latest = self._state.get("latest")
             if isinstance(latest, dict):
                 try:
-                    dest = self._safe_installer_dest(latest["version"], latest["asset"]["file"])
-                    Path(f"{dest}.part").unlink(missing_ok=True)
+                    dest = await asyncio.to_thread(self._safe_installer_dest, latest["version"], latest["asset"]["file"])
+                    await asyncio.to_thread(Path(f"{dest}.part").unlink, missing_ok=True)
                 except Exception:
                     pass
                 self._state.update(

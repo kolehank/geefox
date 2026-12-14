@@ -763,8 +763,8 @@ def create_desktop_router(
     geoip_mgr = geoip_manager if geoip_manager is not None else GeoIpDbManager(store.data_dir)
     ext_hub = extension_hub if extension_hub is not None else ExtensionBridgeHub(store=store)
 
-    @router.get("/health")
-    async def desktop_health(request: Request) -> dict[str, Any]:
+    @router.get("/ready")
+    async def desktop_ready(request: Request) -> dict[str, Any]:
         health: dict[str, Any] = {"status": "ok", "service": "dscrawler-desktop"}
         challenge = request.headers.get("X-Dscrawler-Desktop-Challenge")
         if challenge is not None:
@@ -772,8 +772,13 @@ def create_desktop_router(
             if not token or len(challenge) != 32:
                 raise HTTPException(status_code=403)
             health["proof"] = digest(token.encode(), f"dscrawler-desktop:{challenge}".encode(), "sha256").hex()
+        return health
+
+    @router.get("/health")
+    async def desktop_health(request: Request) -> dict[str, Any]:
+        health = await desktop_ready(request)
         try:
-            active_rt = store.get_runtime()
+            active_rt = await asyncio.to_thread(store.get_runtime)
             ext_cfg = active_rt.get("extensionConfig") if isinstance(active_rt.get("extensionConfig"), dict) else {}
             target_browser = str(ext_cfg.get("targetBrowser") or "auto")
             is_ext = active_rt.get("kind") == "extension-bridge"
@@ -819,26 +824,22 @@ def create_desktop_router(
             detail["totalRows"] = sum(len(rows) for rows in live["datasets"].values() if isinstance(rows, list))
         return detail
 
-    @router.get("/bootstrap")
-    async def desktop_bootstrap() -> dict[str, Any]:
-        await asyncio.to_thread(store.refresh_browser_installations)
+    def read_bootstrap() -> tuple[dict[str, Any], dict[str, Any]]:
+        store.refresh_browser_installations()
         runtimes = store.list_runtimes()
-        task_page = _enrich_task_page(store.task_page())
+        task_page = store.task_page()
         schedule_data = store.list_schedules()
         active_rt = next((r for r in runtimes if r["isDefault"]), runtimes[0] if runtimes else None)
         return {
             "status": "ok",
             "dataDir": str(store.data_dir),
             "rules": store.list_rules(),
-            "tasks": task_page["tasks"],
-            "taskStats": task_page["stats"],
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
             "taskCaptureStepScreenshots": task_page["captureStepScreenshots"],
             "skipAgentRunData": task_page["skipAgentRunData"],
             "schedulerSettings": store.scheduler_settings(),
             "missedSchedules": store.list_missed_alerts(),
-            "pendingCheckpoints": task_page["pendingCheckpoints"],
             "schedules": schedule_data["schedules"],
             "scheduleStats": schedule_data["stats"],
             "storageStatus": store.storage_status(),
@@ -847,7 +848,15 @@ def create_desktop_router(
             "dataStats": store.query_emitted_records(limit=1)["stats"],
             "runtimes": runtimes,
             "activeRuntime": active_rt,
-        }
+        }, task_page
+
+    @router.get("/bootstrap")
+    async def desktop_bootstrap() -> dict[str, Any]:
+        snapshot, task_page = await asyncio.to_thread(read_bootstrap)
+        # Live queue state belongs to the event loop.
+        _enrich_task_page(task_page)
+        return {**snapshot, "tasks": task_page["tasks"], "taskStats": task_page["stats"],
+                "pendingCheckpoints": task_page["pendingCheckpoints"]}
 
     @router.get("/rules")
     async def list_rules() -> dict[str, Any]:
@@ -922,7 +931,8 @@ def create_desktop_router(
     async def list_tasks(page: int = Query(1, ge=1), pageSize: int = Query(30, ge=1, le=100),
                          q: str = Query("", max_length=200),
                          status: Literal["queued", "running", "pausing", "paused", "completed", "failed", "stopped"] | None = None) -> dict[str, Any]:
-        return _enrich_task_page(store.task_page(page=page, page_size=pageSize, query=q, status=status))
+        task_page = await asyncio.to_thread(store.task_page, page=page, page_size=pageSize, query=q, status=status)
+        return _enrich_task_page(task_page)
 
     @router.get("/tasks/settings")
     def get_task_settings() -> dict[str, Any]:
@@ -962,7 +972,7 @@ def create_desktop_router(
     @router.get("/tasks/{run_id}")
     async def get_task(run_id: str) -> dict[str, Any]:
         try:
-            return _enrich_task_detail(store.get_task(run_id))
+            return _enrich_task_detail(await asyncio.to_thread(store.get_task, run_id))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
 
@@ -1123,7 +1133,7 @@ def create_desktop_router(
                 raise HTTPException(status_code=422, detail="Webhook URL 必须是完整的 HTTP 或 HTTPS 地址。")
         try:
             await send_profile_notification(
-                values, "GeeFox 任务失败测试", "这是一条测试通知，用于验证计划任务失败通知。", verify_receipt=True,
+                values, "DsCrawler 任务失败测试", "这是一条测试通知，用于验证计划任务失败通知。", verify_receipt=True,
             )
         except NotificationReceiptError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1229,7 +1239,7 @@ def create_desktop_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.get("/schedules")
-    async def list_schedules(
+    def list_schedules(
         rule_id: str | None = None,
         status: Literal["all", "active", "paused", "completed", "missed"] | None = None,
         q: str = Query("", max_length=200),
@@ -1372,8 +1382,8 @@ def create_desktop_router(
         return {"deleted": schedule_id}
 
     @router.get("/runtimes")
-    async def list_runtimes() -> dict[str, Any]:
-        await asyncio.to_thread(store.refresh_browser_installations)
+    def list_runtimes() -> dict[str, Any]:
+        store.refresh_browser_installations()
         return {"runtimes": store.list_runtimes()}
 
     @router.put("/runtimes/{runtime_id}")
@@ -1577,7 +1587,7 @@ def create_desktop_router(
     # ── Storage Engine & Connector Profiles ──────────────────────────────────
 
     @router.get("/storage")
-    async def get_storage_status() -> dict[str, Any]:
+    def get_storage_status() -> dict[str, Any]:
         return store.storage_status()
 
     @router.post("/storage/test")
@@ -1987,7 +1997,7 @@ def create_desktop_router(
     # ── Proxy Network Profiles ────────────────────────────────────────────────
 
     @router.get("/proxies")
-    async def list_proxies(
+    def list_proxies(
         enabledOnly: bool = False,
         groupName: str | None = None,
         q: str = Query("", max_length=200),
@@ -2001,7 +2011,7 @@ def create_desktop_router(
         }
 
     @router.post("/proxies", status_code=201)
-    async def create_proxy(req: ProxySaveRequest) -> dict[str, Any]:
+    def create_proxy(req: ProxySaveRequest) -> dict[str, Any]:
         try:
             proxy = store.create_proxy(
                 name=req.name,
@@ -2020,7 +2030,7 @@ def create_desktop_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.post("/proxies/import", status_code=201)
-    async def import_proxies(req: ProxyImportRequest) -> dict[str, Any]:
+    def import_proxies(req: ProxyImportRequest) -> dict[str, Any]:
         try:
             return store.bulk_create_proxies(
                 req.text,
@@ -2040,7 +2050,7 @@ def create_desktop_router(
                 existing_pw = ""
                 if req.proxyId:
                     try:
-                        saved = store.get_proxy(req.proxyId, include_secrets=True)
+                        saved = await asyncio.to_thread(store.get_proxy, req.proxyId, include_secrets=True)
                         existing_pw = str(saved.get("password") or "")
                     except KeyError as exc:
                         raise HTTPException(status_code=404, detail=f"找不到代理网络 '{req.proxyId}'。") from exc
@@ -2062,31 +2072,32 @@ def create_desktop_router(
 
     @router.post("/proxies/test-all")
     async def test_all_proxies() -> dict[str, Any]:
-        saved_list = store.list_proxies(include_secrets=True)
+        saved_list = await asyncio.to_thread(store.list_proxies, include_secrets=True)
         sem = asyncio.Semaphore(5)
 
         async def _probe(item: dict[str, Any]) -> None:
             async with sem:
                 res = await test_proxy_egress(ProxySpec.from_dict(item))
-                store.save_proxy_test_result(item["id"], res)
+                await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
 
         await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
-        return {"proxies": store.list_proxies()}
+        return {"proxies": await asyncio.to_thread(store.list_proxies)}
 
     @router.post("/proxies/batch/enabled")
-    async def batch_set_proxies_enabled(req: ProxyBatchEnabledRequest) -> dict[str, Any]:
+    def batch_set_proxies_enabled(req: ProxyBatchEnabledRequest) -> dict[str, Any]:
         updated = store.bulk_set_proxies_enabled(req.ids, req.enabled)
         return {"updated": updated, "enabled": req.enabled, "proxies": store.list_proxies()}
 
     @router.post("/proxies/batch/delete")
-    async def batch_delete_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
+    def batch_delete_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
         deleted = store.bulk_delete_proxies(req.ids)
         return {"deleted": deleted, "proxies": store.list_proxies()}
 
     @router.post("/proxies/batch/test")
     async def batch_test_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
         id_set = {str(pid).strip() for pid in req.ids if str(pid).strip()}
-        saved_list = [p for p in store.list_proxies(include_secrets=True) if p["id"] in id_set]
+        profiles = await asyncio.to_thread(store.list_proxies, include_secrets=True)
+        saved_list = [p for p in profiles if p["id"] in id_set]
         sem = asyncio.Semaphore(5)
         ok_count = 0
         failed_count = 0
@@ -2098,7 +2109,7 @@ def create_desktop_router(
                     res = await test_proxy_egress(ProxySpec.from_dict(item))
                 except Exception as exc:
                     res = {"ok": False, "error": str(exc)}
-                store.save_proxy_test_result(item["id"], res)
+                await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
                 if res.get("ok"):
                     ok_count += 1
                 else:
@@ -2109,11 +2120,11 @@ def create_desktop_router(
             "tested": len(saved_list),
             "okCount": ok_count,
             "failedCount": failed_count,
-            "proxies": store.list_proxies(),
+            "proxies": await asyncio.to_thread(store.list_proxies),
         }
 
     @router.put("/proxies/{proxy_id}")
-    async def update_proxy(proxy_id: str, req: ProxyUpdateRequest) -> dict[str, Any]:
+    def update_proxy(proxy_id: str, req: ProxyUpdateRequest) -> dict[str, Any]:
         try:
             proxy = store.update_proxy(
                 proxy_id,
@@ -2136,13 +2147,13 @@ def create_desktop_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.delete("/proxies/{proxy_id}")
-    async def delete_proxy(proxy_id: str) -> dict[str, Any]:
+    def delete_proxy(proxy_id: str) -> dict[str, Any]:
         if not store.delete_proxy(proxy_id):
             raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。")
         return {"deleted": True, "id": proxy_id, "proxies": store.list_proxies()}
 
     @router.post("/proxies/{proxy_id}/default")
-    async def set_default_proxy(proxy_id: str) -> dict[str, Any]:
+    def set_default_proxy(proxy_id: str) -> dict[str, Any]:
         try:
             proxies = store.set_default_proxy(proxy_id)
             return {"proxies": proxies}
@@ -2152,49 +2163,47 @@ def create_desktop_router(
     @router.post("/proxies/{proxy_id}/test")
     async def test_saved_proxy(proxy_id: str) -> dict[str, Any]:
         try:
-            saved = store.get_proxy(proxy_id, include_secrets=True)
+            saved = await asyncio.to_thread(store.get_proxy, proxy_id, include_secrets=True)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
         result = await test_proxy_egress(ProxySpec.from_dict(saved))
-        updated = store.save_proxy_test_result(proxy_id, result)
+        updated = await asyncio.to_thread(store.save_proxy_test_result, proxy_id, result)
         return {"proxy": updated, "result": result}
 
-    def _active_task_count() -> int:
-        stats = store.task_page(page=1, page_size=1).get("stats") or {}
-        return int(stats.get("running") or 0) + int(stats.get("queued") or 0) + int(stats.get("paused") or 0)
-
-    def _updater_payload(state: dict[str, Any]) -> dict[str, Any]:
-        return {**state, "activeTaskCount": _active_task_count()}
+    async def _updater_payload(state: dict[str, Any], include_active_tasks: bool) -> dict[str, Any]:
+        if not include_active_tasks:
+            return state
+        return {**state, "activeTaskCount": await asyncio.to_thread(store.active_task_count)}
 
     @router.get("/updater/state")
-    async def get_updater_state() -> dict[str, Any]:
-        return _updater_payload(updater.snapshot())
+    async def get_updater_state(includeActiveTasks: bool = True) -> dict[str, Any]:
+        return await _updater_payload(updater.snapshot(), includeActiveTasks)
 
     @router.post("/updater/check")
-    async def check_for_updates(req: UpdaterCheckRequest) -> dict[str, Any]:
+    async def check_for_updates(req: UpdaterCheckRequest, includeActiveTasks: bool = True) -> dict[str, Any]:
         state = await updater.check_for_updates(
             current_version=req.currentVersion,
             target_key=req.targetKey,
             network_mode=req.networkMode,
             source=req.source,
         )
-        return _updater_payload(state)
+        return await _updater_payload(state, includeActiveTasks)
 
     @router.post("/updater/download")
-    async def download_update(req: UpdaterDownloadRequest | None = None) -> dict[str, Any]:
+    async def download_update(req: UpdaterDownloadRequest | None = None, includeActiveTasks: bool = True) -> dict[str, Any]:
         try:
             state = await updater.start_download(network_mode=req.networkMode if req else None)
-            return _updater_payload(state)
+            return await _updater_payload(state, includeActiveTasks)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.post("/updater/cancel")
-    async def cancel_update_download() -> dict[str, Any]:
-        return _updater_payload(await updater.cancel_download())
+    async def cancel_update_download(includeActiveTasks: bool = True) -> dict[str, Any]:
+        return await _updater_payload(await updater.cancel_download(), includeActiveTasks)
 
     @router.post("/updater/cleanup")
     async def cleanup_old_updates(req: UpdaterCleanupRequest) -> dict[str, Any]:
-        return updater.cleanup_old_updates(req.currentVersion)
+        return await asyncio.to_thread(updater.cleanup_old_updates, req.currentVersion)
 
     return router
 
