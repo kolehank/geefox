@@ -1026,11 +1026,22 @@ class ExtensionBridgeHub:
             else "请点击下方按钮，重新准备并打开扩展目录。"
         )
         is_mac = sys.platform == "darwin"
-        folder_shortcut = {"darwin": "⇧⌘G", "linux": "Ctrl+L"}.get(sys.platform)
+        is_linux = sys.platform == "linux"
         if resolved_lang == "en-US":
-            select_folder = (f"Copy the path below, click <strong>Load unpacked</strong>, then press {folder_shortcut} in the folder chooser. "
-                             "Paste the path, press Enter and confirm the folder." if folder_shortcut
-                             else "Click <strong>Load unpacked</strong> and select the folder:")
+            if is_mac:
+                select_folder = (
+                    "Copy the path below, then click <strong>Load unpacked</strong>. "
+                    "In the folder picker, press <kbd>⌘ + Shift + G</kbd> to open Go to Folder, paste the path, "
+                    "and press Return. Once the extension folder opens in the picker, click <strong>Select</strong> "
+                    "in the bottom-right corner."
+                )
+            elif is_linux:
+                select_folder = (
+                    "Copy the path below, click <strong>Load unpacked</strong>, then press Ctrl+L in the folder chooser. "
+                    "Paste the path, press Enter and confirm the folder."
+                )
+            else:
+                select_folder = "Click <strong>Load unpacked</strong> and select the folder:"
             return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1070,9 +1081,19 @@ class ExtensionBridgeHub:
   </main>
 </body>
 </html>"""
-        select_folder = (f"复制下方路径，点击<strong>加载已解压的扩展程序</strong>。在文件夹选择窗口按 {folder_shortcut}，"
-                         "粘贴路径，按回车并确认选择。" if folder_shortcut
-                         else "点击<strong>加载已解压的扩展程序</strong>，选择目录：")
+        if is_mac:
+            select_folder = (
+                "复制下方路径，再点击<strong>加载已解压的扩展程序</strong>。"
+                "在「选择扩展程序目录」窗口中按 <kbd>⌘ + Shift + G</kbd> 打开「前往文件夹」，粘贴路径并按回车。"
+                "跳到扩展目录后，点右下角<strong>「选择」</strong>。"
+            )
+        elif is_linux:
+            select_folder = (
+                "复制下方路径，点击<strong>加载已解压的扩展程序</strong>。在文件夹选择窗口按 Ctrl+L，"
+                "粘贴路径，按回车并确认选择。"
+            )
+        else:
+            select_folder = "点击<strong>加载已解压的扩展程序</strong>，选择目录："
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
