@@ -3161,6 +3161,37 @@ def test_desktop_scheduler_loop_survives_transient_error_and_isolates_failing_sc
     assert stub_store.enqueued == ["sch_good"]
 
 
+def test_desktop_editor_runtime_forwards_fail_if_busy_kwargs(tmp_path: Path) -> None:
+    app = create_desktop_app(data_dir=tmp_path)
+    fast_wf = {
+        "version": "1.0",
+        "id": "wf_busy_check",
+        "name": "Fast Busy Check",
+        "nodes": [
+            {"id": "start", "slug": "start", "label": "Start", "type": "flow.start", "config": {"browserMode": "lazy"}},
+        ],
+        "edges": [],
+    }
+    with TestClient(app) as client:
+        active_res = client.get("/api/actuator/sessions/busy_check/active-run")
+        assert active_res.status_code == 200
+        assert active_res.json()["hasActiveRun"] is False
 
+        inspect_res = client.post(
+            "/api/actuator/sessions/busy_check/inspect-api",
+            json={},
+            headers={"X-Geefox-Fail-If-Busy": "1"},
+        )
+        assert inspect_res.status_code == 200, inspect_res.text
 
-
+        run_res = client.post(
+            "/api/actuator/runs",
+            json={
+                "workflow": fast_wf,
+                "sessionId": "busy_check",
+                "failIfBusy": True,
+                "captureStepFrames": False,
+            },
+        )
+        assert run_res.status_code == 200, run_res.text
+        assert run_res.json()["status"] == "completed"

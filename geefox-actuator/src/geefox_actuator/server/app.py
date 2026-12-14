@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -42,7 +43,12 @@ from geefox_actuator.node_packages import (
     validate_package,
 )
 from geefox_actuator.server.preview import PreviewStream, VIEWPORT_JS
-from geefox_actuator.server.sessions import LEASE_SECONDS, SessionHub
+from geefox_actuator.server.sessions import (
+    LEASE_SECONDS,
+    ActiveRunRecord,
+    SessionBusyError,
+    SessionHub,
+)
 
 
 class EnabledToggleRequest(BaseModel):
@@ -240,6 +246,13 @@ class WorkflowRunRequest(BaseModel):
     sampleLimit: int | None = Field(default=None, ge=1, le=50)
     requestId: str | None = Field(default=None, min_length=1, max_length=80)
     autoSkipHumanCheckpoints: bool = False
+    source: str | None = Field(default=None, max_length=40)
+    failIfBusy: bool = False
+
+
+class StopSessionRunRequest(BaseModel):
+    requestId: str | None = Field(default=None, min_length=1, max_length=80)
+    waitTimeoutSeconds: float = Field(default=5.0, ge=0.2, le=15.0)
 
 
 class ReplayStepRequest(BaseModel):
@@ -297,16 +310,36 @@ def create_actuator_app(
                 await sweeper
             await hub.close_all()
 
-    async def active_session(session_id: str):
-        async with hub.use(session_id) as session:
-            async with session.temporary_pages():
-                yield session
+    def _session_busy_http_exception(err: SessionBusyError) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail={
+                "errorCode": "SESSION_RUN_BUSY",
+                "message": err.message,
+                "activeRun": err.active_run,
+            },
+        )
 
-    async def existing_session(session_id: str):
-        async with hub.use(session_id, create=False) as session:
-            if session is None:
-                raise HTTPException(status_code=409, detail="浏览器现场已回收，请重新打开页面或试跑。")
-            yield session
+    def _wants_fail_if_busy(request: Request) -> bool:
+        raw = request.headers.get("x-geefox-fail-if-busy") or request.query_params.get("failIfBusy") or ""
+        return str(raw).strip().lower() in ("1", "true", "yes")
+
+    async def active_session(session_id: str, request: Request):
+        try:
+            async with hub.use(session_id, fail_if_busy=_wants_fail_if_busy(request)) as session:
+                async with session.temporary_pages():
+                    yield session
+        except SessionBusyError as exc:
+            raise _session_busy_http_exception(exc) from None
+
+    async def existing_session(session_id: str, request: Request):
+        try:
+            async with hub.use(session_id, create=False, fail_if_busy=_wants_fail_if_busy(request)) as session:
+                if session is None:
+                    raise HTTPException(status_code=409, detail="浏览器现场已回收，请重新打开页面或试跑。")
+                yield session
+        except SessionBusyError as exc:
+            raise _session_busy_http_exception(exc) from None
 
     app = FastAPI(
         title="DsCrawler Actuator API",
@@ -1148,8 +1181,25 @@ def create_actuator_app(
         }
 
     async def execute_workflow(req: WorkflowRunRequest, on_event=None) -> dict[str, Any]:
+        record: ActiveRunRecord | None = None
 
         async def _forward(evt: ActuatorEvent) -> None:
+            if record is not None:
+                if evt.event == "run.started":
+                    record.run_id = evt.runId
+                elif evt.event == "node.started":
+                    record.current_node_id = evt.nodeId
+                    record.current_node_slug = evt.slug
+                    record.current_node_label = evt.label
+                elif evt.event == "node.waiting_human":
+                    record.awaiting_human = True
+                    cp = evt.checkpointPrompt if isinstance(evt.checkpointPrompt, dict) else {}
+                    record.checkpoint_id = cp.get("checkpointId")
+                    record.checkpoint_title = cp.get("title")
+                elif evt.event in ("node.resumed", "run.completed", "run.failed", "run.stopped"):
+                    record.awaiting_human = False
+                    record.checkpoint_id = None
+                    record.checkpoint_title = None
             if on_event:
                 await on_event(evt)
             if req.sessionId and (on_event is None or req.requestId is None):
@@ -1176,29 +1226,50 @@ def create_actuator_app(
             emit_context=emit_ctx,
             proxy_context=_build_proxy_context(),
         )
-        request_id = req.requestId
-        if request_id:
-            if request_id in hub.runners:
-                raise HTTPException(status_code=409, detail="这个运行请求已启动。")
-            task = asyncio.current_task()
-            assert task is not None
-            hub.runners[request_id] = (runner, task)
+        request_id = req.requestId or f"run_{uuid.uuid4().hex[:12]}"
+        if request_id in hub.runners:
+            raise HTTPException(status_code=409, detail="这个运行请求已启动。")
+        if req.failIfBusy and req.sessionId:
+            if existing := hub.get_active_run_for_session(req.sessionId):
+                raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
+        task = asyncio.current_task()
+        assert task is not None
+        source = str(req.source or ("agent_dry_run" if str(request_id).startswith("agent_") else "api"))
+        record = ActiveRunRecord(
+            request_id=request_id,
+            session_id=req.sessionId,
+            workflow_id=workflow.id,
+            workflow_name=str(workflow.name or workflow.id),
+            source=source,
+            started_at=utc_now_iso(),
+            started_monotonic=time.monotonic(),
+            runner=runner,
+            task=task,
+        )
+        hub.register_run(record)
         try:
             if req.sessionId:
-                async with hub.use(req.sessionId, headless=req.headless) as sess:
-                    runner.step_history = StepHistory(workflow.id, req.inputs)
-                    hub.step_histories[sess.session_id] = runner.step_history
-                    result = await runner.run(workflow, inputs=req.inputs, session=sess)
-                    if req.captureStepInputs:
-                        hub.checkpoints[sess.session_id] = runner.checkpoints
-                        if runner.checkpoints:
-                            hub.retain_checkpoint(sess.session_id)
+                try:
+                    async with hub.use(
+                        req.sessionId,
+                        headless=req.headless,
+                        fail_if_busy=req.failIfBusy,
+                        exclude_request_id=request_id,
+                    ) as sess:
+                        runner.step_history = StepHistory(workflow.id, req.inputs)
+                        hub.step_histories[sess.session_id] = runner.step_history
+                        result = await runner.run(workflow, inputs=req.inputs, session=sess)
+                        if req.captureStepInputs:
+                            hub.checkpoints[sess.session_id] = runner.checkpoints
+                            if runner.checkpoints:
+                                hub.retain_checkpoint(sess.session_id)
+                except SessionBusyError as exc:
+                    raise _session_busy_http_exception(exc) from None
             else:
                 result = await runner.run(workflow, inputs=req.inputs)
             return result.model_dump()
         finally:
-            if request_id:
-                hub.runners.pop(request_id, None)
+            hub.unregister_run(request_id)
 
     @app.post("/runs")
     async def run_workflow_sync(req: WorkflowRunRequest) -> dict[str, Any]:
@@ -1206,14 +1277,29 @@ def create_actuator_app(
 
     @app.post("/runs/{request_id}/stop")
     async def stop_workflow(request_id: str) -> dict[str, bool]:
-        active = hub.runners.get(request_id)
-        if active is None:
-            return {"stopping": False}
-        runner, task = active
-        if not task.cancelling():
-            runner.request_stop()
-            task.cancel()
-        return {"stopping": True}
+        return {"stopping": hub.request_stop_run(request_id)}
+
+    @app.get("/sessions/{session_id}/active-run")
+    async def get_session_active_run(session_id: str) -> dict[str, Any]:
+        record = hub.get_active_run_for_session(session_id)
+        sess = hub.sessions.get(session_id)
+        return {
+            "sessionId": session_id,
+            "hasActiveRun": record is not None,
+            "executionLocked": bool(sess and sess.execution_lock.locked()),
+            "activeRun": record.to_summary() if record is not None else None,
+        }
+
+    @app.post("/sessions/{session_id}/stop-active-run")
+    async def stop_session_active_run(
+        session_id: str,
+        req: StopSessionRunRequest | None = None,
+    ) -> dict[str, Any]:
+        return await hub.stop_session_active_run(
+            session_id,
+            request_id=req.requestId if req is not None else None,
+            wait_timeout=req.waitTimeoutSeconds if req is not None else 5.0,
+        )
 
     @app.post("/sessions/{session_id}/replay-step")
     async def replay_step(session_id: str, req: ReplayStepRequest, sess: BrowserSession = Depends(existing_session)) -> dict[str, Any]:
@@ -1242,6 +1328,9 @@ def create_actuator_app(
 
     @app.post("/runs/stream")
     async def run_workflow_stream(req: WorkflowRunRequest) -> EventSourceResponse:
+        if req.failIfBusy and req.sessionId:
+            if existing := hub.get_active_run_for_session(req.sessionId):
+                raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
         async def _on_evt(evt: ActuatorEvent) -> None:
@@ -1252,6 +1341,10 @@ def create_actuator_app(
             try:
                 res = await execute_workflow(req, on_event=_on_evt)
                 await queue.put({"event": "result", "data": json.dumps(res, ensure_ascii=False, default=str)})
+            except HTTPException as exc:
+                detail = exc.detail
+                msg = detail.get("message") if isinstance(detail, dict) else str(detail or exc)
+                await queue.put({"event": "error", "data": json.dumps({"error": msg}, ensure_ascii=False)})
             except Exception as exc:
                 await queue.put({"event": "error", "data": json.dumps({"error": str(exc)}, ensure_ascii=False)})
             finally:

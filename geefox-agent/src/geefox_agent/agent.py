@@ -3,17 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from collections.abc import AsyncIterator
 from typing import Any
 import httpx
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    RateLimitError,
+)
 
 from datetime import datetime
 from geefox_actuator.models.events import utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import load_node_specs
 from geefox_agent.config import LLMSettings, get_llm_settings
+from geefox_agent.context_manager import (
+    DEFAULT_COMPACT_TARGET_TOKENS,
+    DEFAULT_COMPACT_TRIGGER_TOKENS,
+    DEFAULT_CONTEXT_BUDGET_CHARS,
+    DRY_RUN_TOOL,
+    MIN_CONTEXT_BUDGET_CHARS,
+    OUTPUT_REVIEW_TOOL,
+    ContextCompactionManager,
+    _build_workflow_digest,
+    _compact_tool_call_arguments,
+    _compact_tool_payload,
+    _estimate_message_chars,
+    _estimate_text_tokens,
+    _partition_into_atomic_groups,
+    _prepare_outbound_messages,
+    _summarize_folded_groups,
+    _tighten_tail_messages,
+)
 from geefox_agent.graph_builder import CanvasGraphBuilder
 from geefox_agent.recipes import list_recipe_summaries
 from geefox_agent.toolkit import (
@@ -28,8 +54,6 @@ from geefox_agent.workspace import (
 )
 
 
-DRY_RUN_TOOL = "actuator_dry_run_workflow"
-OUTPUT_REVIEW_TOOL = "actuator_review_output"
 SCHEDULE_TOOL_NAMES = {"agent_create_schedule", "agent_propose_schedule"}
 VISION_TOOL_NAMES = {"actuator_view_screenshot"}
 GRAPH_EDIT_OPERATIONS = {"add_node", "update_node", "remove_node", "add_edge", "remove_edge", "reset_workflow"}
@@ -46,6 +70,13 @@ ACTIVE_WORKFLOW_TOOLS = {
 }
 MAX_FAILED_VERIFICATIONS = 5
 MAX_FINAL_REVIEW_TURNS = 2
+LLM_MAX_RETRIES = 5
+LLM_RETRY_BASE_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 32.0)
+LLM_MAX_RETRY_AFTER_SEC = 60.0
+MAX_EMERGENCY_COMPACTIONS = 3
+MAX_LENGTH_CONTINUATIONS = 3
+MAX_THINKING_ONLY_CONTINUATIONS = 2
+RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 FINAL_REVIEW_TOOLS = [tool for tool in OPENAI_TOOLS_SCHEMA if tool["function"]["name"] == OUTPUT_REVIEW_TOOL]
 _CORE_INLINE_PARAM_NODES = {
     "flow.start",
@@ -63,141 +94,114 @@ _CORE_INLINE_PARAM_NODES = {
     "output.emit",
 }
 _CRITICAL_PARAM_OPTIONS = {"loopMode", "operation", "mode", "waitMode", "action", "browserMode", "consumeMode"}
+_CONTEXT_LENGTH_PHRASES = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "too many tokens",
+    "token limit",
+    "prompt is too long",
+    "input length",
+    "exceeds the model",
+    "request too large",
+    "payload too large",
+    "context length",
+)
 
 
-def _compact_tool_payload(content: str, *, max_chars: int = 1200) -> str:
-    if len(content) <= max_chars:
-        return content
+class _TransientStreamError(RuntimeError):
+    """Raised when an LLM stream ends empty or reports a transient server-side stream error."""
+
+
+def _extract_retry_after(exc: Exception) -> float | None:
+    """Parse numeric Retry-After seconds from an API error response if present."""
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None)
+    if not headers:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if raw is None:
+        return None
     try:
-        data = json.loads(content)
-    except Exception:
-        return content[: max_chars - 24] + "…(truncated)"
-    if not isinstance(data, dict):
-        return content[: max_chars - 24] + "…(truncated)"
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return None
+    return min(seconds, LLM_MAX_RETRY_AFTER_SEC)
 
-    digest: dict[str, Any] = {"_compacted": True}
-    for key in (
-        "ok",
-        "error",
-        "errorCode",
-        "runId",
-        "status",
-        "executionStatus",
-        "nodeId",
-        "count",
-        "totalNodes",
-        "matchedCount",
-        "url",
-        "finalUrl",
-        "title",
-        "name",
-        "removed",
-        "recommendedRecipes",
+
+def _retry_backoff_seconds(attempt: int, retry_after: float | None = None) -> float:
+    """Compute exponential backoff delay (2s, 4s, 8s, 16s, 32s) respecting Retry-After."""
+    idx = min(max(attempt - 1, 0), len(LLM_RETRY_BASE_DELAYS) - 1)
+    base = LLM_RETRY_BASE_DELAYS[idx]
+    if retry_after is not None:
+        return min(LLM_MAX_RETRY_AFTER_SEC, max(base, retry_after))
+    return base
+
+
+def _is_context_length_error(exc: Exception) -> bool:
+    """Return True when the LLM provider rejects the request due to context length limits."""
+    msg = str(exc or "")
+    body = getattr(exc, "body", None)
+    body_text = json.dumps(body, ensure_ascii=False, default=str) if body is not None else ""
+    combined = f"{msg} {body_text}".lower()
+    if "image_url" in combined or "multimodal" in combined or "vision" in combined:
+        return False
+    if isinstance(exc, APIStatusError):
+        if exc.status_code == 413:
+            return True
+        if exc.status_code == 400 and any(phrase in combined for phrase in _CONTEXT_LENGTH_PHRASES):
+            return True
+        return False
+    return any(phrase in combined for phrase in _CONTEXT_LENGTH_PHRASES)
+
+
+def _is_retryable_llm_error(exc: Exception) -> bool:
+    """Return True for transient network, timeout, rate-limit, 5xx, or dropped-stream errors."""
+    if _is_context_length_error(exc):
+        return False
+    if isinstance(
+        exc,
+        (
+            _TransientStreamError,
+            APITimeoutError,
+            APIConnectionError,
+            RateLimitError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+            httpx.StreamError,
+            httpx.DecodingError,
+            TimeoutError,
+            ConnectionError,
+        ),
     ):
-        if key in data and data[key] is not None:
-            digest[key] = data[key]
-
-    dom = data.get("dom")
-    if isinstance(dom, dict):
-        cols = [
-            {
-                "containerSelector": c.get("containerSelector"),
-                "itemCount": c.get("itemCount"),
-                "fields": [f.get("suggestedName") for f in (c.get("candidateFields") or []) if isinstance(f, dict)],
-            }
-            for c in (dom.get("repeatingCollections") or [])[:2]
-            if isinstance(c, dict)
-        ]
-        digest["dom"] = {
-            "url": dom.get("url"),
-            "title": dom.get("title"),
-            "repeatingCollections": cols,
-            "paginationCount": len(dom.get("paginationControls") or []),
-            "overlayCount": len(dom.get("overlays") or []),
-        }
-
-    diag = data.get("diagnostics")
-    if isinstance(diag, dict) and diag.get("warnings"):
-        digest["diagnosticWarnings"] = list(diag["warnings"])[:4]
-
-    if isinstance(data.get("capturedJsonApis"), list):
-        digest["capturedJsonApis"] = [
-            {
-                "url": str(a.get("url") or "")[:140],
-                "method": a.get("method"),
-                "detectedListPaths": a.get("detectedListPaths"),
-            }
-            for a in data["capturedJsonApis"][:5]
-            if isinstance(a, dict)
-        ]
-    if isinstance(data.get("apis"), list):
-        digest["apis"] = [
-            {
-                "url": str(a.get("url") or "")[:140],
-                "method": a.get("method"),
-                "detectedListPaths": a.get("detectedListPaths"),
-            }
-            for a in data["apis"][:4]
-            if isinstance(a, dict)
-        ]
-    if isinstance(data.get("datasets"), dict):
-        digest["datasets"] = {
-            k: (v.get("totalCount") if isinstance(v, dict) else None)
-            for k, v in data["datasets"].items()
-        }
-    if isinstance(data.get("nodes"), list):
-        digest["nodeIds"] = [
-            n.get("nodeId") or n.get("id")
-            for n in data["nodes"][:20]
-            if isinstance(n, dict)
-        ]
-    if isinstance(data.get("failedStep"), dict):
-        fs = data["failedStep"]
-        digest["failedStep"] = {
-            "nodeId": fs.get("nodeId"),
-            "slug": fs.get("slug"),
-            "error": str(fs.get("error") or fs.get("stepError") or "")[:240],
-        }
-
-    compacted = json.dumps(digest, ensure_ascii=False, default=str)
-    if len(compacted) <= max_chars:
-        return compacted
-    for drop_key in ("capturedJsonApis", "apis", "dom", "nodeIds"):
-        digest.pop(drop_key, None)
-        compacted = json.dumps(digest, ensure_ascii=False, default=str)
-        if len(compacted) <= max_chars:
-            return compacted
-    return compacted
+        return True
+    if isinstance(exc, APIStatusError):
+        return getattr(exc, "status_code", None) in RETRYABLE_HTTP_STATUS_CODES
+    if isinstance(exc, APIError):
+        return getattr(exc, "status_code", None) is None
+    return False
 
 
-def _prepare_outbound_messages(
-    conv: list[dict[str, Any]],
-    *,
-    current_turn: int = 0,
-    keep_recent_tools: int = 6,
-    allow_vision: bool = True,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Compact stale tool payloads & drop expired/unsupported vision attachments before LLM call."""
-    tool_indices = [idx for idx, msg in enumerate(conv) if msg.get("role") == "tool"]
-    keep_from_idx = tool_indices[-keep_recent_tools] if len(tool_indices) > keep_recent_tools else 0
-
-    outbound: list[dict[str, Any]] = []
-    has_vision = False
-    for idx, msg in enumerate(conv):
-        v_turn = msg.get("_geefox_vision_turn")
-        if v_turn is not None:
-            if not allow_vision or (current_turn - int(v_turn) > 2):
-                continue
-        clean: dict[str, Any] = {
-            k: v for k, v in msg.items() if not str(k).startswith("_geefox_")
-        }
-        if clean.get("role") == "tool" and idx < keep_from_idx and isinstance(clean.get("content"), str):
-            clean["content"] = _compact_tool_payload(clean["content"])
-        if v_turn is not None and isinstance(clean.get("content"), list):
-            if any(isinstance(block, dict) and block.get("type") == "image_url" for block in clean["content"]):
-                has_vision = True
-        outbound.append(clean)
-    return outbound, has_vision
+def _format_retry_reason(exc: Exception) -> str:
+    """Format a concise localized retry reason shown to the user."""
+    if isinstance(exc, _TransientStreamError):
+        return str(exc) or "流式响应中断"
+    if isinstance(exc, (APITimeoutError, TimeoutError, httpx.TimeoutException)):
+        return "请求超时"
+    if isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429:
+        return "请求频率受限 (HTTP 429)"
+    if isinstance(exc, APIStatusError) and getattr(exc, "status_code", None) is not None:
+        return f"模型服务异常 (HTTP {exc.status_code})"
+    if isinstance(exc, (httpx.RemoteProtocolError, httpx.StreamError, httpx.ReadError, httpx.DecodingError)):
+        return "流式响应中断"
+    if isinstance(exc, (APIConnectionError, httpx.ConnectError, httpx.NetworkError, ConnectionError)):
+        return "网络连接抖动"
+    if isinstance(exc, APIError):
+        return "流式响应中断"
+    return "网络异常"
 
 
 async def _fetch_desktop_context(actuator_url: str) -> dict[str, Any]:
@@ -251,6 +255,7 @@ def build_agent_system_prompt(
     locale: str | None = None,
     active_runtime: dict[str, Any] | None = None,
     vision_supported: bool = True,
+    active_run: dict[str, Any] | None = None,
 ) -> str:
     specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
     node_catalog_lines: list[str] = []
@@ -453,9 +458,28 @@ def build_agent_system_prompt(
         if vision_supported
         else "当前模型不支持图像多模态，已禁用视觉截图查看（`actuator_view_screenshot`）；遇疑似登录墙/验证码/复杂遮挡或 0 命中时，请改用 `actuator_inspect_dom`、`actuator_inspect_api` 与 `diagnostics` 继续排查。"
     )
+    if isinstance(active_run, dict):
+        ar_req = active_run.get("requestId") or "unknown"
+        ar_src = active_run.get("source") or "unknown"
+        ar_elapsed = round(float(active_run.get("elapsedMs") or 0) / 1000.0, 1)
+        ar_node = (
+            active_run.get("currentNodeLabel")
+            or active_run.get("currentNodeSlug")
+            or active_run.get("currentNodeId")
+            or "初始化中"
+        )
+        ar_human = "是（等待人工介入）" if active_run.get("awaitingHuman") else "否"
+        active_run_rules = f"""
+## 当前浏览器会话运行状态
+检测到当前浏览器会话仍有一个运行中的流程占用浏览器锁（例如上一轮提前停止生成后仍在后台执行）：
+- `requestId={ar_req}` | 来源=`{ar_src}` | 已运行 `{ar_elapsed}s` | 当前节点=`{ar_node}` | 等待人工=`{ar_human}`
+- 请结合用户当前指令自主判断：若需立即修改重跑或继续勘探页面，可直接调用 `actuator_stop_active_run` 中止该运行并释放锁后再继续；若用户仅询问进度或希望先完成当前跑次，可调用 `actuator_get_active_run` 查看实时状态或向用户确认。
+"""
+    else:
+        active_run_rules = ""
 
     return f"""你是 **DsCrawler Agent** —— 专为 `geefox-orchestrator` 与 `dscrawler-actuator` 设计的浏览器爬虫规则架构师。
-{locale_hint}{workspace_rules}{extension_rules}{proxy_rules}{schedule_rules}
+{locale_hint}{active_run_rules}{workspace_rules}{extension_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力
 - `[AVAILABLE]` 节点可直接使用；`[UNAVAILABLE | ...]` 节点**严禁传入 `canvas_upsert_node`**。仅在任务必须依赖该节点时，调用 `agent_request_node_setup` 引导用户配好开启。
@@ -471,6 +495,7 @@ def build_agent_system_prompt(
    - 需精细查看卡片字段/图片 `src`/`data-*`/iframe/Shadow DOM 时，调 `actuator_inspect_dom` 看真实 DOM 子树，再调 `actuator_test_locator` 实测命中。
    - 若页面有 JSON 接口，先调 `actuator_inspect_api` 检查 `detectedListPaths`、响应样本与请求参数；干净接口优先走 `page.network_tap` + `extract.api_tap`。
    - 需点击、输入搜索、滚动、悬停或进详情探查时，调 `actuator_interact_and_recon`（支持 `click/fill/press/hover/scrollBottom/removeOverlay/waitFor` 与 `css/text/role/xpath`）；{vision_step_hint}
+   - **占用冲突与主动中止（`SESSION_RUN_BUSY`）**：若试跑或勘探/检查返回 `errorCode="SESSION_RUN_BUSY"`，说明当前浏览器会话仍有进行中的试跑/运行。请根据用户当前意图自主判断：若需要立刻接管浏览器继续调试或发起新试跑，调用 `actuator_stop_active_run` 中止旧运行并等待锁释放；若想保留或先查看进度，调用 `actuator_get_active_run` 检查或询问用户。
 2. **契约校验与方案准备**：
    - 非核心扩展节点或参数拿不准时，调 `canvas_describe_node`（支持 `types` 批量查询）查看契约；需要自定义封装节点时先查 `canvas_search_custom_nodes`。
    - 需要复用标准嵌套结构时，调 `canvas_get_recipe` 取参考蓝图，或用 `canvas_get_workflow` 核对当前真实拓扑。
@@ -507,11 +532,13 @@ class GeeFoxRuleAgent:
         current_workflow: dict[str, Any] | None = None,
         session_id: str | None = None,
         llm_override: dict[str, Any] | None = None,
-        max_turns: int = 40,
+        max_turns: int | None = None,
         workflow_operations: WorkflowOperations | None = None,
         workspace_session_id: str | None = None,
         schedules_enabled: bool | None = None,
         locale: str | None = None,
+        compact_trigger_tokens: int | None = None,
+        compact_target_tokens: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cfg_dict = self.settings.model_dump()
         if llm_override:
@@ -542,7 +569,8 @@ class GeeFoxRuleAgent:
             client = AsyncOpenAI(
                 base_url=active_cfg.baseUrl,
                 api_key=active_cfg.apiKey,
-                timeout=90.0,
+                max_retries=0,
+                timeout=httpx.Timeout(connect=15.0, read=180.0, write=30.0, pool=15.0),
                 default_headers={"Accept-Encoding": "identity"},
             )
         except (TypeError, ValueError) as exc:
@@ -557,6 +585,10 @@ class GeeFoxRuleAgent:
             workspace_session_id=workspace_session_id,
             catalog=catalog,
             active_runtime=active_runtime,
+        )
+        get_active_run_fn = getattr(toolkit, "get_active_run", None)
+        current_active_run: dict[str, Any] | None = (
+            await get_active_run_fn() if callable(get_active_run_fn) else None
         )
 
         auto_quality_test = bool(active_cfg.autoQualityTest)
@@ -590,8 +622,9 @@ class GeeFoxRuleAgent:
         available_tools = _build_available_tools(allow_vision=vision_supported)
         latest_user_message = next((message.get("content") for message in reversed(messages) if message.get("role") == "user"), None)
         auto_create = requests_new_workflow(latest_user_message)
-        conv: list[dict[str, Any]] = [
-            {"role": "system", "content": build_agent_system_prompt(
+
+        def _build_system_prompt() -> str:
+            return build_agent_system_prompt(
                 graph_builder.snapshot_dict(),
                 workspace_enabled=workspace_enabled,
                 schedules_enabled=has_schedules,
@@ -602,7 +635,16 @@ class GeeFoxRuleAgent:
                 locale=locale,
                 active_runtime=active_runtime,
                 vision_supported=vision_supported,
-            )},
+                active_run=current_active_run,
+            )
+
+        context_mgr = ContextCompactionManager(
+            compact_trigger_tokens=compact_trigger_tokens or DEFAULT_COMPACT_TRIGGER_TOKENS,
+            compact_target_tokens=compact_target_tokens or DEFAULT_COMPACT_TARGET_TOKENS,
+            tools_tokens=_estimate_text_tokens(json.dumps(available_tools, ensure_ascii=False, default=str)),
+        )
+        conv: list[dict[str, Any]] = [
+            {"role": "system", "content": _build_system_prompt()},
             *messages,
         ]
         revision = 0
@@ -614,6 +656,7 @@ class GeeFoxRuleAgent:
         verification_required = False
         workflow_edited = False
         failed_checks = 0
+        last_failure_sig: tuple[str, str, str] | None = None
         stops_after_failure = 0
         rejected_scope_edits: dict[str, str] = {}
         last_workspace_error: str | None = None
@@ -641,7 +684,7 @@ class GeeFoxRuleAgent:
             name: str, args: dict[str, Any], call_id: str | None = None
         ) -> AsyncIterator[dict[str, Any]]:
             nonlocal revision, checked_revision, verified_revision, last_report, verification_required, workflow_edited, failed_checks
-            nonlocal reviewed_revision, last_review, last_workspace_error, waiting_for_workflow, schedule_action_emitted, pending_vision
+            nonlocal reviewed_revision, last_review, last_workspace_error, waiting_for_workflow, schedule_action_emitted, pending_vision, last_failure_sig, current_active_run
             yield {"type": "tool_call", "toolName": name, "toolArgs": args, "timestamp": utc_now_iso()}
             try:
                 if name in VISION_TOOL_NAMES and not vision_supported:
@@ -682,27 +725,22 @@ class GeeFoxRuleAgent:
                                     or (action == "open" and workflow.id != operation["workflowId"])):
                                 raise ValueError("工作台没有切换到目标流程。")
                             await toolkit.switch_workflow(workflow)
+                            refresh_active_run = getattr(toolkit, "get_active_run", None)
+                            current_active_run = (
+                                await refresh_active_run() if callable(refresh_active_run) else None
+                            )
                             revision += 1
                             checked_revision = verified_revision = reviewed_revision = None
                             last_report = last_review = None
                             verification_required = False
                             workflow_edited = False
                             failed_checks = 0
+                            last_failure_sig = None
                             rejected_scope_edits.clear()
                             schedule_action_emitted = False
-                            updated_prompt = build_agent_system_prompt(
-                                graph_builder.snapshot_dict(),
-                                workspace_enabled=True,
-                                schedules_enabled=has_schedules,
-                                auto_quality_test=auto_quality_test,
-                                auto_schedule_prompt=auto_schedule_prompt,
-                                available_proxies=available_proxies,
-                                catalog=catalog or None,
-                                locale=locale,
-                                active_runtime=active_runtime,
-                                vision_supported=vision_supported,
-                            )
-                            conv[0] = {"role": "system", "content": updated_prompt}
+                            context_mgr.working_memory.reset_workflow_scoped()
+                            context_mgr.readonly_call_counts.clear()
+                            conv[0] = {"role": "system", "content": _build_system_prompt()}
                         elif action == "rename" and operation["workflowId"] == active.id:
                             active.name = operation["name"]
                         if action in ("create", "open"):
@@ -751,7 +789,7 @@ class GeeFoxRuleAgent:
                             rejected_scope_edits.pop(str(node_item["nodeId"]), None)
             if name == "canvas_remove_node" and result.get("ok"):
                 rejected_scope_edits.pop(str(result["removed"]), None)
-            if name == DRY_RUN_TOOL:
+            if name == DRY_RUN_TOOL and result.get("errorCode") != "SESSION_RUN_BUSY":
                 verification_required = True
                 checked_revision = revision
                 last_report = result
@@ -760,12 +798,30 @@ class GeeFoxRuleAgent:
                 if result.get("ok") is True:
                     verified_revision = revision
                     failed_checks = 0
+                    last_failure_sig = None
                 else:
                     verified_revision = None
-                    failed_checks += 1
+                    failed_step = result.get("failedStep") if isinstance(result.get("failedStep"), dict) else {}
+                    sig = (
+                        str(result.get("stage") or ""),
+                        str(failed_step.get("nodeId") or failed_step.get("slug") or ""),
+                        str(result.get("error") or "")[:160],
+                    )
+                    if sig == last_failure_sig:
+                        failed_checks += 1
+                    else:
+                        last_failure_sig = sig
+                        failed_checks = 1
             if name == OUTPUT_REVIEW_TOOL:
                 last_review = result
                 reviewed_revision = revision if not needs_check() and result.get("ok") is True else None
+            if name == "actuator_stop_active_run" and result.get("ok") and result.get("lockReleased"):
+                current_active_run = None
+            elif name == "actuator_get_active_run" and result.get("ok"):
+                raw_ar = result.get("activeRun")
+                current_active_run = raw_ar if isinstance(raw_ar, dict) else None
+            elif result.get("errorCode") == "SESSION_RUN_BUSY" and isinstance(result.get("activeRun"), dict):
+                current_active_run = result["activeRun"]
 
             if patches:
                 yield {"type": "graph_patch", "patches": patches, "timestamp": utc_now_iso()}
@@ -778,7 +834,14 @@ class GeeFoxRuleAgent:
                     yield {**extra, "timestamp": utc_now_iso()}
             yield {"type": "tool_result", "toolName": name, "toolResult": result, "timestamp": utc_now_iso()}
 
-            content = json.dumps(result, ensure_ascii=False, default=str)
+            context_mgr.working_memory.record_tool_result(name, args, result)
+            loop_warning = context_mgr.check_duplicate_readonly(name, args)
+            conv_payload: Any = (
+                {**result, "_loopWarning": loop_warning}
+                if loop_warning and isinstance(result, dict)
+                else result
+            )
+            content = json.dumps(conv_payload, ensure_ascii=False, default=str)
             if call_id is None:
                 prefix = (
                     "已为这条用户指令创建并打开了独立的新流程，直接在当前流程编排，不要再建一次。操作结果："
@@ -797,112 +860,292 @@ class GeeFoxRuleAgent:
                     return
 
             turns = final_review_turns = stream_turn = 0
+            consecutive_length_truncations = 0
+            consecutive_thinking_only = 0
+            stopped_by_max_turns = False
             while True:
-                review_only = turns >= max_turns or stops_after_failure >= 2
+                reached_max_turns = max_turns is not None and turns >= max_turns
+                review_only = reached_max_turns or stops_after_failure >= 2
                 if review_only:
                     if rejected_scope_edits or final_review_turns >= MAX_FINAL_REVIEW_TURNS:
+                        if reached_max_turns:
+                            stopped_by_max_turns = True
                         break
                     if needs_check() and checked_revision != revision and failed_checks < MAX_FAILED_VERIFICATIONS:
                         async for event in call_tool(DRY_RUN_TOOL, {"maxIterationsCap": 2}):
                             yield event
                     if needs_check() or not needs_review():
+                        if reached_max_turns:
+                            stopped_by_max_turns = True
                         break
                     final_review_turns += 1
                     conv.append({"role": "user", "content": review_instruction()})
                 else:
                     turns += 1
 
-                yield {"type": "status", "content": "thinking", "timestamp": utc_now_iso()}
+                if context_mgr.should_compact(conv):
+                    compact_report = await context_mgr.compact_checkpoint(
+                        conv,
+                        system_prompt=_build_system_prompt(),
+                        current_workflow_summary=_build_workflow_digest(graph_builder.snapshot_dict()),
+                        client=client,
+                        model=active_cfg.model,
+                        mode="checkpoint",
+                        allow_llm_summary=True,
+                    )
+                    if compact_report:
+                        yield {"type": "compaction", **compact_report, "timestamp": utc_now_iso()}
 
-                outbound_messages, has_vision_blocks = _prepare_outbound_messages(
-                    conv,
-                    current_turn=turns,
-                    allow_vision=vision_supported,
-                )
-                req_kwargs: dict[str, Any] = {
-                    "model": active_cfg.model,
-                    "messages": outbound_messages,
-                    "temperature": active_cfg.temperature,
-                    "stream": True,
-                }
-                if review_only:
-                    req_kwargs["tools"] = FINAL_REVIEW_TOOLS
-                elif not awaiting_user_input:
-                    req_kwargs["tools"] = available_tools
-                try:
-                    stream = await client.chat.completions.create(**req_kwargs)
-                except Exception as exc:
-                    if has_vision_blocks:
-                        vision_supported = False
-                        available_tools = _build_available_tools(allow_vision=False)
-                        if not review_only and not awaiting_user_input:
-                            req_kwargs["tools"] = available_tools
-                        conv.append({
-                            "role": "user",
-                            "content": (
-                                f"当前模型或接口不支持图片视觉输入（{str(exc)[:180]}），已自动降级为纯文本模式；"
-                                "请使用 `actuator_inspect_dom` 与 `diagnostics` 继续分析页面。"
-                            ),
-                        })
-                        outbound_messages, _ = _prepare_outbound_messages(
-                            conv,
-                            current_turn=turns,
-                            allow_vision=False,
-                        )
-                        req_kwargs["messages"] = outbound_messages
-                        stream = await client.chat.completions.create(**req_kwargs)
-                    else:
-                        raise
+                yield {"type": "status", "content": "thinking", "timestamp": utc_now_iso()}
 
                 stream_turn += 1
                 turn_id = f"turn_{stream_turn}"
-                assistant_text = ""
                 tentative_text = bool(rejected_scope_edits) or needs_check() or needs_review()
+
+                retry_attempt = 0
+                emergency_compactions = 0
+                assistant_text = ""
+                reasoning_text = ""
                 streamed_text = False
+                streamed_thinking = False
+                reasoning_seen = False
                 tool_calls_acc: dict[int, dict[str, Any]] = {}
+                finish_reason: str | None = None
 
-                async for chunk in stream:
-                    if not chunk.choices:
-                        continue
-                    delta = chunk.choices[0].delta
+                while True:
+                    outbound_messages, has_vision_blocks = context_mgr.prepare_outbound(
+                        conv,
+                        allow_vision=vision_supported,
+                    )
+                    req_kwargs: dict[str, Any] = {
+                        "model": active_cfg.model,
+                        "messages": outbound_messages,
+                        "temperature": active_cfg.temperature,
+                        "stream": True,
+                    }
+                    if review_only:
+                        req_kwargs["tools"] = FINAL_REVIEW_TOOLS
+                    elif not awaiting_user_input:
+                        req_kwargs["tools"] = available_tools
 
-                    reasoning = getattr(delta, "reasoning_content", None)
-                    if reasoning:
-                        yield {"type": "thinking", "content": str(reasoning), "turnId": turn_id, "timestamp": utc_now_iso()}
+                    assistant_text = ""
+                    reasoning_text = ""
+                    streamed_text = False
+                    streamed_thinking = False
+                    reasoning_seen = False
+                    tool_calls_acc = {}
+                    finish_reason = None
+                    chunk_count = 0
 
-                    if delta.content:
-                        assistant_text += delta.content
-                        if not review_only:
-                            streamed_text = True
-                            yield {
-                                "type": "text_delta",
-                                "content": delta.content,
-                                "turnId": turn_id,
-                                "timestamp": utc_now_iso(),
-                            }
+                    try:
+                        stream = await client.chat.completions.create(**req_kwargs)
+                        try:
+                            async for chunk in stream:
+                                chunk_count += 1
+                                usage = getattr(chunk, "usage", None)
+                                prompt_tokens = getattr(usage, "prompt_tokens", None) if usage is not None else None
+                                if isinstance(prompt_tokens, int) and prompt_tokens > 0:
+                                    context_mgr.record_usage(prompt_tokens, len(conv))
+                                if not chunk.choices:
+                                    continue
+                                choice = chunk.choices[0]
+                                choice_finish = getattr(choice, "finish_reason", None)
+                                if choice_finish:
+                                    finish_reason = str(choice_finish)
+                                delta = choice.delta
 
-                    if delta.tool_calls:
-                        for tc in delta.tool_calls:
-                            idx = tc.index
-                            entry = tool_calls_acc.setdefault(
-                                idx,
-                                {
-                                    "id": tc.id or f"call_{idx}",
-                                    "type": "function",
-                                    "function": {"name": "", "arguments": ""},
-                                },
+                                reasoning = getattr(delta, "reasoning_content", None)
+                                if reasoning:
+                                    reasoning_str = str(reasoning)
+                                    reasoning_seen = True
+                                    streamed_thinking = True
+                                    reasoning_text += reasoning_str
+                                    yield {
+                                        "type": "thinking",
+                                        "content": reasoning_str,
+                                        "turnId": turn_id,
+                                        "timestamp": utc_now_iso(),
+                                    }
+
+                                if delta.content:
+                                    assistant_text += delta.content
+                                    if not review_only:
+                                        streamed_text = True
+                                        yield {
+                                            "type": "text_delta",
+                                            "content": delta.content,
+                                            "turnId": turn_id,
+                                            "timestamp": utc_now_iso(),
+                                        }
+
+                                if delta.tool_calls:
+                                    for tc in delta.tool_calls:
+                                        idx = tc.index
+                                        entry = tool_calls_acc.setdefault(
+                                            idx,
+                                            {
+                                                "id": tc.id or f"call_{idx}",
+                                                "type": "function",
+                                                "function": {"name": "", "arguments": ""},
+                                            },
+                                        )
+                                        if tc.id:
+                                            entry["id"] = tc.id
+                                        if tc.function:
+                                            if tc.function.name:
+                                                entry["function"]["name"] += tc.function.name
+                                            if tc.function.arguments:
+                                                entry["function"]["arguments"] += tc.function.arguments
+                        finally:
+                            for close_name in ("aclose", "close"):
+                                close_fn = getattr(stream, close_name, None)
+                                if callable(close_fn):
+                                    res = close_fn()
+                                    if inspect.isawaitable(res):
+                                        await res
+                                    break
+
+                        if finish_reason == "error":
+                            raise _TransientStreamError("模型服务端返回流式错误")
+                        if finish_reason != "content_filter" and (
+                            chunk_count == 0
+                            or (
+                                finish_reason != "length"
+                                and not assistant_text.strip()
+                                and not tool_calls_acc
+                                and not reasoning_seen
                             )
-                            if tc.id:
-                                entry["id"] = tc.id
-                            if tc.function:
-                                if tc.function.name:
-                                    entry["function"]["name"] += tc.function.name
-                                if tc.function.arguments:
-                                    entry["function"]["arguments"] += tc.function.arguments
+                        ):
+                            raise _TransientStreamError("模型返回空响应，流式连接可能中断")
+                        break
+                    except Exception as exc:
+                        if (
+                            has_vision_blocks
+                            and not _is_retryable_llm_error(exc)
+                            and not _is_context_length_error(exc)
+                        ):
+                            if streamed_text or streamed_thinking:
+                                yield {
+                                    "type": "text_discard",
+                                    "turnId": turn_id,
+                                    "discardThinking": bool(streamed_thinking),
+                                    "timestamp": utc_now_iso(),
+                                }
+                            vision_supported = False
+                            available_tools = _build_available_tools(allow_vision=False)
+                            context_mgr.tools_tokens = _estimate_text_tokens(
+                                json.dumps(available_tools, ensure_ascii=False, default=str)
+                            )
+                            conv.append({
+                                "role": "user",
+                                "content": (
+                                    f"当前模型或接口不支持图片视觉输入（{str(exc)[:180]}），已自动降级为纯文本模式；"
+                                    "请使用 `actuator_inspect_dom` 与 `diagnostics` 继续分析页面。"
+                                ),
+                            })
+                            continue
+
+                        if _is_context_length_error(exc) and emergency_compactions < MAX_EMERGENCY_COMPACTIONS:
+                            if streamed_text or streamed_thinking:
+                                yield {
+                                    "type": "text_discard",
+                                    "turnId": turn_id,
+                                    "discardThinking": bool(streamed_thinking),
+                                    "timestamp": utc_now_iso(),
+                                }
+                            emergency_compactions += 1
+                            observed_tokens = context_mgr.estimate_current_tokens(conv)
+                            context_mgr.adapt_budget_for_emergency(observed_tokens)
+                            emergency_report = await context_mgr.compact_checkpoint(
+                                conv,
+                                system_prompt=_build_system_prompt(),
+                                current_workflow_summary=_build_workflow_digest(graph_builder.snapshot_dict()),
+                                mode="emergency",
+                                allow_llm_summary=False,
+                            )
+                            if emergency_report:
+                                yield {"type": "compaction", **emergency_report, "timestamp": utc_now_iso()}
+                            yield {"type": "status", "content": "thinking", "timestamp": utc_now_iso()}
+                            continue
+
+                        if _is_retryable_llm_error(exc):
+                            if streamed_text or streamed_thinking:
+                                yield {
+                                    "type": "text_discard",
+                                    "turnId": turn_id,
+                                    "discardThinking": bool(streamed_thinking),
+                                    "timestamp": utc_now_iso(),
+                                }
+                            if retry_attempt < LLM_MAX_RETRIES:
+                                retry_attempt += 1
+                                delay_sec = _retry_backoff_seconds(retry_attempt, _extract_retry_after(exc))
+                                yield {
+                                    "type": "retry",
+                                    "attempt": retry_attempt,
+                                    "maxRetries": LLM_MAX_RETRIES,
+                                    "delayMs": int(round(delay_sec * 1000)),
+                                    "reason": _format_retry_reason(exc),
+                                    "timestamp": utc_now_iso(),
+                                }
+                                await asyncio.sleep(delay_sec)
+                                yield {"type": "status", "content": "thinking", "timestamp": utc_now_iso()}
+                                continue
+                            reason = _format_retry_reason(exc)
+                            detail = str(exc)[:180].strip()
+                            suffix = f"（{detail}）" if detail and detail != reason else ""
+                            raise RuntimeError(
+                                f"模型请求连续重试 {LLM_MAX_RETRIES} 次后仍失败：{reason}{suffix}"
+                            ) from exc
+
+                        raise
+
+                context_mgr.capture_visual_observation(assistant_text, reasoning_text)
+
+                if finish_reason == "content_filter" and not tool_calls_acc:
+                    yield {
+                        "type": "error",
+                        "content": "模型因内容安全策略中断了本次输出，请调整描述后重试。",
+                        "timestamp": utc_now_iso(),
+                    }
+                    return
 
                 if not tool_calls_acc:
                     if review_only:
                         continue
+                    if awaiting_user_input:
+                        break
+                    if finish_reason == "length":
+                        consecutive_length_truncations += 1
+                        if consecutive_length_truncations > MAX_LENGTH_CONTINUATIONS:
+                            yield {
+                                "type": "error",
+                                "content": "模型连续多次因达到最大输出长度（max_tokens）被截断，无法继续完成任务。建议切换输出上限更高的模型或拆分任务。",
+                                "timestamp": utc_now_iso(),
+                            }
+                            return
+                        if assistant_text.strip():
+                            conv.append({"role": "assistant", "content": assistant_text})
+                        conv.append({
+                            "role": "user",
+                            "content": "你上一轮输出因达到最大长度限制（max_tokens）被截断，任务尚未完成。请不要重复已输出内容，直接继续未完成的步骤或调用工具；若需写入多个节点请分小批提交。",
+                        })
+                        continue
+                    if reasoning_seen and not assistant_text.strip():
+                        consecutive_thinking_only += 1
+                        if consecutive_thinking_only <= MAX_THINKING_ONLY_CONTINUATIONS:
+                            conv.append({
+                                "role": "user",
+                                "content": "你上一轮仅输出了思考过程，尚未给出回复或调用工具。请直接调用下一步所需工具或输出最终结论。",
+                            })
+                            continue
+                        yield {
+                            "type": "error",
+                            "content": "模型连续多轮仅返回思考过程而未执行工具或给出回答，已自动停止。请重试或切换模型。",
+                            "timestamp": utc_now_iso(),
+                        }
+                        return
+                    consecutive_length_truncations = 0
+                    consecutive_thinking_only = 0
                     if awaiting_user_input or not (rejected_scope_edits or needs_check() or needs_review()):
                         break
                     if tentative_text and streamed_text:
@@ -926,6 +1169,8 @@ class GeeFoxRuleAgent:
                     conv.append({"role": "user", "content": instruction})
                     continue
 
+                consecutive_length_truncations = 0
+                consecutive_thinking_only = 0
                 if not review_only:
                     stops_after_failure = 0
                 ordered_tcs = [tool_calls_acc[k] for k in sorted(tool_calls_acc.keys())]
@@ -946,14 +1191,20 @@ class GeeFoxRuleAgent:
                     fn_name = tc["function"]["name"]
                     raw_args = tc["function"]["arguments"] or "{}"
                     parse_error: str | None = None
-                    try:
-                        parsed_args = json.loads(raw_args)
-                        if not isinstance(parsed_args, dict):
-                            parse_error = f"工具 `{fn_name}` 的参数必须是 JSON 对象（object），实际类型为 {type(parsed_args).__name__}。"
-                            parsed_args = {}
-                    except json.JSONDecodeError as exc:
-                        parse_error = f"工具 `{fn_name}` 的 JSON 参数解析失败：{exc}。请修复参数格式并重试。"
+                    if not str(fn_name).strip():
+                        parse_error = "工具调用名称缺失（输出可能被截断），请重新发起工具调用。"
                         parsed_args = {}
+                    else:
+                        try:
+                            parsed_args = json.loads(raw_args)
+                            if not isinstance(parsed_args, dict):
+                                parse_error = f"工具 `{fn_name}` 的参数必须是 JSON 对象（object），实际类型为 {type(parsed_args).__name__}。"
+                                parsed_args = {}
+                        except json.JSONDecodeError as exc:
+                            parse_error = f"工具 `{fn_name}` 的 JSON 参数解析失败：{exc}。请修复参数格式并重试。"
+                            if finish_reason == "length":
+                                parse_error += "（检测到输出触发 max_tokens 长度截断，请将单次工具调用拆分为更小批次，例如每批 3–5 个节点。）"
+                            parsed_args = {}
 
                     if parse_error is not None:
                         yield {"type": "tool_call", "toolName": fn_name, "toolArgs": {}, "timestamp": utc_now_iso()}
@@ -991,23 +1242,13 @@ class GeeFoxRuleAgent:
                             v_url = str(vis.get("url") or "")
                             v_reason = str(vis.get("reason") or "")
                             if b64:
-                                conv.append({
-                                    "role": "user",
-                                    "content": [
-                                        {
-                                            "type": "text",
-                                            "text": (
-                                                f"[当前浏览器视口截图 url={v_url} reason={v_reason}；"
-                                                "仅供视觉分析页面结构/登录墙/弹窗/验证码，分析后请继续调用工具]"
-                                            ),
-                                        },
-                                        {
-                                            "type": "image_url",
-                                            "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low"},
-                                        },
-                                    ],
-                                    "_geefox_vision_turn": turns,
-                                })
+                                context_mgr.attach_vision_message(
+                                    conv,
+                                    image_base64=b64,
+                                    url=v_url,
+                                    reason=v_reason,
+                                    turn=turns,
+                                )
                         else:
                             conv.append({
                                 "role": "user",
@@ -1047,6 +1288,13 @@ class GeeFoxRuleAgent:
                 return
             if last_workspace_error:
                 yield {"type": "error", "content": last_workspace_error, "timestamp": utc_now_iso()}
+                return
+            if stopped_by_max_turns:
+                yield {
+                    "type": "error",
+                    "content": f"已达到本次对话最大执行步数限制（{max_turns} 步），任务尚未自然完成。你可以发送「继续」让 Agent 接着执行。",
+                    "timestamp": utc_now_iso(),
+                }
                 return
             if verification_required:
                 yield {"type": "status", "content": "verified", "timestamp": utc_now_iso()}

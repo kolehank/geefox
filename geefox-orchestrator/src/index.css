@@ -968,7 +968,7 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 }
 .copilot-history-delete { flex-shrink: 0; color: var(--muted); }
 .copilot-history-delete:hover { color: var(--danger); }
-.copilot-feed { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 12px; }
+.copilot-feed { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 14px 12px; }
 .copilot-welcome {
   display: grid; justify-items: start; gap: 9px; margin: 3px 2px 0; padding: 15px;
   border: 1px solid var(--line); border-radius: 11px; background: var(--surface-raised);
@@ -1002,6 +1002,23 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 @media (forced-colors: active) {
   .agent-thinking > span:first-of-type { color: CanvasText; background: none; }
 }
+.agent-retrying {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; min-height: 28px; width: fit-content; max-width: 100%;
+  padding: 4px 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line)); border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--fg); font-size: 12px; font-weight: 550;
+}
+.agent-retrying > svg { color: var(--warning); flex-shrink: 0; }
+.agent-retrying-reason {
+  color: var(--muted); font-size: 11px; font-weight: 450;
+  padding-left: 6px; border-left: 1px solid var(--line);
+}
+.agent-compaction {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  width: fit-content; max-width: 100%; padding: 3px 9px;
+  border: 1px dashed var(--line); border-radius: 999px;
+  background: var(--surface-raised); color: var(--muted); font-size: 11px; font-weight: 500;
+}
+.agent-compaction > svg { color: var(--accent-ink); flex-shrink: 0; }
 .copilot-message[data-role="user"] {
   width: fit-content; max-width: 92%; margin-left: auto; padding: 8px 11px; border-radius: 12px 12px 4px 12px;
   background: var(--accent-soft); color: var(--fg);

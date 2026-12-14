@@ -345,6 +345,34 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "actuator_get_active_run",
+            "description": (
+                "Lock-free check of whether the current browser session still has an active workflow run or dry-run "
+                "holding the browser lock (for example, after generation was previously stopped mid-run)."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "actuator_stop_active_run",
+            "description": (
+                "Actively cancel the currently running workflow or dry-run occupying this browser session and wait for the "
+                "browser lock to release so you can continue recon, editing, or start a fresh dry-run."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "requestId": {"type": "string", "description": "Optional requestId of the active run to stop"},
+                    "reason": {"type": "string", "description": "Brief reason for stopping the active run"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "actuator_inspect_step",
             "description": "Read a step from the last real dry-run: inputs, loop item, output sample, original lengths for shortened text previews, errors and replay checkpoint availability.",
             "parameters": {
@@ -656,6 +684,8 @@ _NETWORK_BLOCK_MARKERS = (
 class ActuatorToolkit:
     """Executes Agent tools against a remote or in-process DsCrawler Actuator session."""
 
+    _BUSY_HEADERS = {"X-Geefox-Fail-If-Busy": "1"}
+
     def __init__(
         self,
         graph_builder: CanvasGraphBuilder,
@@ -874,6 +904,10 @@ class ActuatorToolkit:
             return {"ok": True, "removed": args["nodeId"]}, patches, None
         if name == "actuator_dry_run_workflow":
             return await self._tool_dry_run(args)
+        if name == "actuator_get_active_run":
+            return await self._tool_get_active_run()
+        if name == "actuator_stop_active_run":
+            return await self._tool_stop_active_run(args)
         if name == "actuator_inspect_step":
             return self._step_details(self._find_step(args)), [], None
         if name == "actuator_replay_step":
@@ -882,6 +916,111 @@ class ActuatorToolkit:
             return self._tool_review_output(args)
 
         return {"error": f"Unknown tool '{name}'"}, [], None
+
+    @staticmethod
+    def _parse_busy_response(resp: httpx.Response) -> dict[str, Any] | None:
+        if getattr(resp, "status_code", None) != 409:
+            return None
+        try:
+            payload = resp.json()
+        except Exception:
+            return None
+        detail = payload.get("detail") if isinstance(payload, dict) else None
+        if not isinstance(detail, dict) or detail.get("errorCode") != "SESSION_RUN_BUSY":
+            return None
+        msg = str(detail.get("message") or "当前浏览器会话已有流程正在执行。").strip()
+        return {
+            "ok": False,
+            "status": "busy",
+            "stage": "busy",
+            "errorCode": "SESSION_RUN_BUSY",
+            "error": (
+                f"{msg} 如确认需要中止当前运行并接管浏览器，请调用 `actuator_stop_active_run`；"
+                "如希望观察进度或交由用户决定，可调用 `actuator_get_active_run` 或先向用户确认。"
+            ),
+            "activeRun": detail.get("activeRun"),
+        }
+
+    async def get_active_run(self) -> dict[str, Any] | None:
+        """Lock-free check for an active workflow run on the current browser session."""
+        try:
+            if not await self._use_remote_actuator():
+                return None
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+                resp = await client.get(f"{self.actuator_url}/sessions/{self.session_id}/active-run")
+                if not resp.is_success:
+                    return None
+                data = resp.json()
+                if isinstance(data, dict) and data.get("hasActiveRun") and isinstance(data.get("activeRun"), dict):
+                    return data["activeRun"]
+        except (httpx.HTTPError, RuntimeError, ValueError):
+            return None
+        return None
+
+    async def _tool_get_active_run(
+        self,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        if not await self._use_remote_actuator():
+            return {"ok": True, "hasActiveRun": False, "executionLocked": False, "activeRun": None}, [], None
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            resp = await client.get(f"{self.actuator_url}/sessions/{self.session_id}/active-run")
+            if resp.status_code == 404:
+                return {"ok": True, "hasActiveRun": False, "executionLocked": False, "activeRun": None}, [], None
+            resp.raise_for_status()
+            data = resp.json()
+        if isinstance(data, dict):
+            return {"ok": True, **data}, [], None
+        return {"ok": True, "hasActiveRun": False, "executionLocked": False, "activeRun": None}, [], None
+
+    async def _tool_stop_active_run(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        reason = str(args.get("reason") or "").strip() or None
+        request_id = str(args.get("requestId") or "").strip() or None
+        if not await self._use_remote_actuator():
+            if self._debug_runner is not None:
+                self._debug_runner.request_stop()
+            res: dict[str, Any] = {
+                "ok": True,
+                "stopped": False,
+                "hadActiveRun": False,
+                "lockReleased": True,
+                "stoppedRun": None,
+                "activeRun": None,
+            }
+            if reason:
+                res["reason"] = reason
+            return res, [], None
+
+        payload: dict[str, Any] = {"waitTimeoutSeconds": 5.0}
+        if request_id:
+            payload["requestId"] = request_id
+        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{self.actuator_url}/sessions/{self.session_id}/stop-active-run",
+                json=payload,
+            )
+            if resp.status_code == 404 and request_id:
+                fallback = await client.post(f"{self.actuator_url}/runs/{request_id}/stop")
+                fallback.raise_for_status()
+                data = fallback.json()
+                stopping = bool(data.get("stopping")) if isinstance(data, dict) else False
+                res = {
+                    "ok": True,
+                    "stopped": stopping,
+                    "hadActiveRun": stopping,
+                    "lockReleased": True,
+                    "stoppedRun": {"requestId": request_id} if stopping else None,
+                    "activeRun": None,
+                }
+            else:
+                resp.raise_for_status()
+                raw = resp.json()
+                res = raw if isinstance(raw, dict) else {"ok": False, "stopped": False}
+        if reason:
+            res["reason"] = reason
+        return res, [], None
 
     @staticmethod
     def _is_network_blocked_error(err: BaseException | str) -> bool:
@@ -970,7 +1109,13 @@ class ActuatorToolkit:
                 "reopenCurrentUrl": reopen,
             }
             async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
-                resp = await client.put(f"{self.actuator_url}/sessions/{self.session_id}/proxy", json=body)
+                resp = await client.put(
+                    f"{self.actuator_url}/sessions/{self.session_id}/proxy",
+                    json=body,
+                    headers=self._BUSY_HEADERS,
+                )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 if not resp.is_success:
                     try:
                         detail = resp.json().get("detail")
@@ -1036,7 +1181,13 @@ class ActuatorToolkit:
         async def _attempt_recon(payload: dict[str, Any]) -> dict[str, Any]:
             if is_remote:
                 async with httpx.AsyncClient(timeout=recon_timeout, trust_env=False) as client:
-                    resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=payload)
+                    resp = await client.post(
+                        f"{self.actuator_url}/sessions/{self.session_id}/recon",
+                        json=payload,
+                        headers=self._BUSY_HEADERS,
+                    )
+                    if busy := self._parse_busy_response(resp):
+                        return {"_geefox_busy": busy}
                     if not resp.is_success:
                         try:
                             detail = resp.json().get("detail")
@@ -1060,6 +1211,8 @@ class ActuatorToolkit:
 
         try:
             report = await _attempt_recon(req_body)
+            if isinstance(report, dict) and "_geefox_busy" in report:
+                return report["_geefox_busy"], [], None
             if self._is_network_blocked_report(report):
                 raise RuntimeError("页面渲染进入错误页（chrome-error://），直连可能被阻断")
         except Exception as exc:
@@ -1089,6 +1242,8 @@ class ActuatorToolkit:
                 }
                 try:
                     cand_rep = await _attempt_recon(cand_payload)
+                    if isinstance(cand_rep, dict) and "_geefox_busy" in cand_rep:
+                        return cand_rep["_geefox_busy"], [], None
                     if self._is_network_blocked_report(cand_rep):
                         last_proxy_err = RuntimeError("页面通过该代理仍停留在 chrome-error://")
                         continue
@@ -1213,7 +1368,13 @@ class ActuatorToolkit:
                 "frameChain": frame_chain,
             }
             async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
-                resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/inspect-dom", json=payload)
+                resp = await client.post(
+                    f"{self.actuator_url}/sessions/{self.session_id}/inspect-dom",
+                    json=payload,
+                    headers=self._BUSY_HEADERS,
+                )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 resp.raise_for_status()
                 res = resp.json()
         else:
@@ -1242,7 +1403,13 @@ class ActuatorToolkit:
                 "limit": limit,
             }
             async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
-                resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/inspect-api", json=payload)
+                resp = await client.post(
+                    f"{self.actuator_url}/sessions/{self.session_id}/inspect-api",
+                    json=payload,
+                    headers=self._BUSY_HEADERS,
+                )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 resp.raise_for_status()
                 res = resp.json()
         else:
@@ -1338,7 +1505,10 @@ class ActuatorToolkit:
                 resp = await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/interact",
                     json=interact_payload,
+                    headers=self._BUSY_HEADERS,
                 )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 if resp.status_code == 404:
                     # Graceful fallback if connected to an older actuator server without /interact
                     step_node = self._legacy_interact_step_node(action, selector, url)
@@ -1346,7 +1516,10 @@ class ActuatorToolkit:
                     step_resp = await client.post(
                         f"{self.actuator_url}/sessions/{self.session_id}/step",
                         json={"workflow": mini_wf, "nodeId": "_probe"},
+                        headers=self._BUSY_HEADERS,
                     )
+                    if busy := self._parse_busy_response(step_resp):
+                        return busy, [], None
                     if not step_resp.is_success:
                         interaction_result = {"ok": False, "actionType": action, "error": step_resp.text}
                     else:
@@ -1453,7 +1626,10 @@ class ActuatorToolkit:
                 resp = await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/test-locator",
                     json={"locator": loc, "captureScreenshot": True},
+                    headers=self._BUSY_HEADERS,
                 )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 resp.raise_for_status()
                 res = resp.json()
         else:
@@ -1523,7 +1699,10 @@ class ActuatorToolkit:
                 resp = await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/replay-step",
                     json={"workflow": self.graph.snapshot_dict(), "nodeId": node_id, "checkpointId": checkpoint_id},
+                    headers=self._BUSY_HEADERS,
                 )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 if resp.status_code in (404, 409):
                     raise ValueError(resp.json()["detail"])
                 resp.raise_for_status()
@@ -1682,8 +1861,13 @@ class ActuatorToolkit:
                         "captureStepInputs": True,
                         "maxIterationsCap": cap,
                         "autoSkipHumanCheckpoints": False,
+                        "requestId": f"agent_dry_{uuid.uuid4().hex[:12]}",
+                        "source": "agent_dry_run",
+                        "failIfBusy": True,
                     },
                 )
+                if busy := self._parse_busy_response(resp):
+                    return busy, [], None
                 status_code = getattr(resp, "status_code", None)
                 if status_code is not None and status_code >= 400:
                     try:

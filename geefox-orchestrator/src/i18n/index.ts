@@ -289,6 +289,34 @@ export function translateRuntimeMessage(raw: string | null | undefined): string 
     return `Unknown extension bridge command: ${extUnknownCmd[1]}`;
   }
 
+  const modelHttpErr = /^模型服务异常 \(HTTP (\d+)\)$/.exec(trimmed);
+  if (modelHttpErr) {
+    return `Model service error (HTTP ${modelHttpErr[1]})`;
+  }
+
+  const agentExcPrefix = /^Agent 执行异常:\s*(.+)$/.exec(trimmed);
+  if (agentExcPrefix) {
+    const inner = translateRuntimeMessage(agentExcPrefix[1].trim());
+    return `Agent execution error: ${inner}`;
+  }
+
+  const retryExhausted = /^模型请求连续重试 (\d+) 次后仍失败：([^（]+)(?:（([\s\S]*)）)?$/.exec(trimmed);
+  if (retryExhausted) {
+    const reasonText = translateRuntimeMessage(retryExhausted[2].trim());
+    const detailText = retryExhausted[3] ? ` (${retryExhausted[3]})` : "";
+    return `Model request failed after ${retryExhausted[1]} retries: ${reasonText}${detailText}`;
+  }
+
+  const localStreamDropped = /^Agent 本地流式连接中断：(.+)$/.exec(trimmed);
+  if (localStreamDropped) {
+    return `Local Agent stream disconnected: ${localStreamDropped[1]}`;
+  }
+
+  const maxTurnsReached = /^已达到本次对话最大执行步数限制（(\d+) 步），任务尚未自然完成。你可以发送「继续」让 Agent 接着执行。$/.exec(trimmed);
+  if (maxTurnsReached) {
+    return `Reached the step limit (${maxTurnsReached[1]} steps) for this session before finishing. Send "Continue" to let the Agent resume.`;
+  }
+
   return raw;
 }
 

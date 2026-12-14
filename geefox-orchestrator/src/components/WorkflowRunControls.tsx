@@ -72,10 +72,27 @@ async function runWorkflowInStore(runMode: RunMode, inputs: Record<string, unkno
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         workflow: launchWorkflow, sessionId: initialState.sessionId, inputs, requestId: id,
+        source: "studio", failIfBusy: true,
         captureStepInputs: true, ...(runMode === "sample" ? { sampleLimit } : {}),
       }),
     });
-    if (!response.ok || !response.body) throw new Error(t("运行启动失败（HTTP {status}）", { status: response.status }));
+    if (!response.ok || !response.body) {
+      let detailMessage = "";
+      try {
+        const errBody = await response.json();
+        const detail = errBody?.detail;
+        detailMessage = typeof detail === "string"
+          ? detail
+          : (detail && typeof detail.message === "string" ? detail.message : "");
+      } catch {
+        detailMessage = "";
+      }
+      throw new Error(
+        detailMessage
+          ? translateRuntimeMessage(detailMessage)
+          : t("运行启动失败（HTTP {status}）", { status: response.status }),
+      );
+    }
     for await (const frame of readSse(response.body)) {
       const store = useWorkflowStore.getState();
       if (frame.event === "trace") {

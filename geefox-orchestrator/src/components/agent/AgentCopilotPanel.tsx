@@ -18,9 +18,11 @@ import {
   EyeOff,
   HelpCircle,
   History,
+  Layers,
   Loader2,
   MessageSquarePlus,
   PanelRightClose,
+  RefreshCw,
   Send,
   Settings2,
   ShieldCheck,
@@ -39,6 +41,7 @@ import {
   useAgentChatStore,
   type AgentFeedItem,
   type AgentFeedPart,
+  type AgentRetryState,
   type AgentThreadSummary,
   type LLMFormConfig,
   type NodeSetupPayload,
@@ -75,11 +78,18 @@ function formatThreadTime(iso: string): string {
   });
 }
 
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(tokens);
+}
+
 const STORAGE_KEY = "dscrawler_llm_config_v1";
 
 const MARKDOWN_PLUGINS = [remarkGfm];
 const DISALLOWED_MD_ELEMENTS = ["img"];
-const AUTO_SCROLL_THRESHOLD_PX = 64;
+const AUTO_SCROLL_REATTACH_PX = 16;
 const BASE_MARKDOWN_COMPONENTS: Components = {
   table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
   a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
@@ -242,6 +252,8 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   canvas_upsert_nodes: "批量写入节点",
   canvas_remove_node: "移除节点",
   actuator_dry_run_workflow: "真机试跑",
+  actuator_get_active_run: "查看运行状态",
+  actuator_stop_active_run: "中止当前试跑",
   actuator_inspect_step: "检查步骤",
   actuator_replay_step: "单步复验",
   actuator_review_output: "验收采集结果",
@@ -260,6 +272,47 @@ function AgentThinking() {
     <span>{t("思考中")}</span>
     <span className="agent-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
   </div>;
+}
+
+function AgentRetrying({ retry }: { retry: AgentRetryState }) {
+  useI18n();
+  const [now, setNow] = useState(() => Date.now());
+  const remainingSec = Math.max(0, Math.ceil((retry.retryAt - now) / 1000));
+
+  useEffect(() => {
+    const currentRemaining = Math.ceil((retry.retryAt - Date.now()) / 1000);
+    setNow(Date.now());
+    if (currentRemaining <= 0) return;
+    const timer = window.setInterval(() => {
+      const tick = Date.now();
+      setNow(tick);
+      if (tick >= retry.retryAt) {
+        window.clearInterval(timer);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [retry.attempt, retry.retryAt]);
+
+  return (
+    <div className="agent-retrying" role="status" aria-live="polite">
+      <RefreshCw size={14} strokeWidth={1.8} className="animate-spin" aria-hidden="true" />
+      <span>
+        {remainingSec > 0
+          ? t("网络波动，{seconds}s 后重试 · retry {attempt}/{max}", {
+              seconds: remainingSec,
+              attempt: retry.attempt,
+              max: retry.maxRetries,
+            })
+          : t("正在重新连接 · retry {attempt}/{max}", {
+              attempt: retry.attempt,
+              max: retry.maxRetries,
+            })}
+      </span>
+      {retry.reason && (
+        <span className="agent-retrying-reason">{translateRuntimeMessage(retry.reason)}</span>
+      )}
+    </div>
+  );
 }
 
 function AgentReport({ icon: Icon, heading, note, status, children }: {
@@ -729,6 +782,21 @@ const AgentFeedEntry = React.memo(function AgentFeedEntry({ part, partIndex, mes
   switch (part.type) {
     case "changes":
       return <AgentChanges report={part.report} />;
+    case "compaction": {
+      const before = formatTokenCount(part.beforeTokens);
+      const after = formatTokenCount(part.afterTokens);
+      const specs = part.preservedSpecs ?? 0;
+      const summary = part.mode === "emergency"
+        ? t("上下文超限应急压缩（约 {before} → {after} tokens）", { before, after })
+        : t("上下文已自动压缩（约 {before} → {after} tokens）", { before, after });
+      return (
+        <div className="agent-compaction" role="status">
+          <Layers size={13} aria-hidden="true" />
+          <span>{summary}</span>
+          {specs > 0 && <span>· {t("保留 {count} 项节点契约", { count: specs })}</span>}
+        </div>
+      );
+    }
     case "thinking":
       return (
         <Disclosure
@@ -912,10 +980,10 @@ const AgentFeedEntry = React.memo(function AgentFeedEntry({ part, partIndex, mes
 // Memoized so that a streaming update, which replaces only the last message, re-renders that message alone
 // instead of rebuilding every earlier message's markdown, diffs and JSON trees on each animation frame.
 const AgentFeedMessage = React.memo(function AgentFeedMessage({
-  msg, workflowId, threadId, isLast, streaming, thinking, interactionLocked, onSendReply,
+  msg, workflowId, threadId, isLast, streaming, thinking, retryState, interactionLocked, onSendReply,
 }: {
   msg: AgentFeedItem; workflowId: string; threadId: string | null; isLast: boolean; streaming: boolean;
-  thinking: boolean; interactionLocked: boolean; onSendReply: (text: string) => void;
+  thinking: boolean; retryState?: AgentRetryState | null; interactionLocked: boolean; onSendReply: (text: string) => void;
 }) {
   return (
     <div className="copilot-message" data-role={msg.role}>
@@ -923,14 +991,15 @@ const AgentFeedMessage = React.memo(function AgentFeedMessage({
         <AgentFeedEntry key={`${threadId ?? "new"}-${msg.id}-${index}`} part={part}
           partIndex={index} messageId={msg.id} workflowId={workflowId} threadId={threadId}
           streaming={streaming}
-          activeText={streaming && index === msg.parts.length - 1 && !thinking}
-          activeThinking={streaming && index === msg.parts.length - 1 && thinking}
+          activeText={streaming && index === msg.parts.length - 1 && !thinking && !retryState}
+          activeThinking={streaming && index === msg.parts.length - 1 && thinking && !retryState}
           markdown={msg.role === "assistant"}
           interactionDisabled={interactionLocked || !isLast}
           previouslyAnswered={!isLast}
           onSendReply={onSendReply} />
       ))}
-      {msg.role === "assistant" && streaming && thinking && <AgentThinking />}
+      {msg.role === "assistant" && streaming && retryState && <AgentRetrying retry={retryState} />}
+      {msg.role === "assistant" && streaming && !retryState && thinking && <AgentThinking />}
     </div>
   );
 });
@@ -952,19 +1021,78 @@ const AgentFeedList = React.memo(function AgentFeedList({
   const isWorkflowStreaming = Boolean(workflowStream);
   const isThisThreadStreaming = Boolean(workflowStream && activeThreadId === workflowStream.threadId);
   const thinking = Boolean(isThisThreadStreaming && workflowStream?.thinking);
+  const retryState = isThisThreadStreaming ? (workflowStream?.retry ?? null) : null;
   const isRunning = useWorkflowStore((s) => s.isRunning);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
   const prevThreadKeyRef = useRef("");
   const prevFeedLengthRef = useRef(0);
+
+  const cancelPendingScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  const detachAutoScroll = useCallback(() => {
+    shouldAutoScrollRef.current = false;
+    cancelPendingScroll();
+  }, [cancelPendingScroll]);
+
+  const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (el && event.deltaY < 0 && el.scrollHeight > el.clientHeight) {
+      detachAutoScroll();
+    }
+  }, [detachAutoScroll]);
+
+  const handleTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = event.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTouchMove = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    const startY = touchStartYRef.current;
+    const currentY = event.touches[0]?.clientY;
+    if (startY !== null && currentY !== undefined && currentY > startY + 2) {
+      detachAutoScroll();
+    }
+  }, [detachAutoScroll]);
+
+  const handleTouchEnd = useCallback(() => {
+    touchStartYRef.current = null;
+  }, []);
+
+  const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (event.clientX >= rect.left + el.clientWidth) {
+      detachAutoScroll();
+    }
+  }, [detachAutoScroll]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= AUTO_SCROLL_THRESHOLD_PX;
-  }, []);
+    const currentTop = el.scrollTop;
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
+    const movedUp = currentTop < lastScrollTopRef.current - 1 && distanceFromBottom > 2;
+    const movedDown = currentTop > lastScrollTopRef.current + 1;
+    lastScrollTopRef.current = currentTop;
+
+    if (movedUp) {
+      detachAutoScroll();
+      return;
+    }
+    if (movedDown && distanceFromBottom <= AUTO_SCROLL_REATTACH_PX) {
+      shouldAutoScrollRef.current = true;
+    }
+  }, [detachAutoScroll]);
 
   useEffect(() => {
     const threadKeyStr = `${workflowId}::${activeThreadId ?? "new"}`;
@@ -984,21 +1112,29 @@ const AgentFeedList = React.memo(function AgentFeedList({
       scrollRafRef.current = null;
       const el = scrollRef.current;
       if (el && shouldAutoScrollRef.current) {
-        el.scrollTop = el.scrollHeight;
+        const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (Math.abs(el.scrollTop - targetTop) > 0.5) {
+          el.scrollTop = targetTop;
+        }
+        lastScrollTopRef.current = el.scrollTop;
       }
     });
-  }, [workflowId, activeThreadId, feed, isThisThreadStreaming, thinking]);
+  }, [workflowId, activeThreadId, feed, isThisThreadStreaming, thinking, retryState]);
 
-  useEffect(() => () => {
-    if (scrollRafRef.current !== null) {
-      window.cancelAnimationFrame(scrollRafRef.current);
-      scrollRafRef.current = null;
-    }
-  }, []);
+  useEffect(() => cancelPendingScroll, [cancelPendingScroll]);
 
   return (
     <>
-      <div ref={scrollRef} className="copilot-feed" onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        className="copilot-feed"
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onPointerDown={handlePointerDown}
+        onScroll={handleScroll}
+      >
         {!feed.length && <section className="copilot-welcome" aria-label={t("DsCrawler Agent 简介")}>
           <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
           <h3>DsCrawler Agent</h3>
@@ -1016,6 +1152,7 @@ const AgentFeedList = React.memo(function AgentFeedList({
               isLast={isLast}
               streaming={streaming}
               thinking={streaming && thinking}
+              retryState={streaming ? retryState : null}
               interactionLocked={isLast && (isWorkflowStreaming || isRunning)}
               onSendReply={onSendReply}
             />

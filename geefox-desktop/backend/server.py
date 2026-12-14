@@ -449,8 +449,23 @@ def bind_editor_runtime(
     use_session = hub.use
 
     @asynccontextmanager
-    async def use(session_id: str | None, *, headless: bool = True, create: bool = True):
-        async with use_session(session_id, headless=headless, create=create) as captured:
+    async def use(
+        session_id: str | None,
+        *,
+        headless: bool = True,
+        create: bool = True,
+        fail_if_busy: bool = False,
+        exclude_request_id: str | None = None,
+        **kwargs: Any,
+    ):
+        async with use_session(
+            session_id,
+            headless=headless,
+            create=create,
+            fail_if_busy=fail_if_busy,
+            exclude_request_id=exclude_request_id,
+            **kwargs,
+        ) as captured:
             if captured is None:
                 yield None
                 return
@@ -2252,6 +2267,14 @@ def create_desktop_app(
                     try:
                         async for chunk in resp.aiter_raw():
                             yield chunk
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as stream_exc:
+                        err_payload = json.dumps(
+                            {"type": "error", "content": f"Agent 本地流式连接中断：{stream_exc}"},
+                            ensure_ascii=False,
+                        )
+                        yield f"event: agent\ndata: {err_payload}\n\n".encode("utf-8")
                     finally:
                         await resp.aclose()
                         await client.aclose()

@@ -22,6 +22,14 @@ export interface QueuedAgentPrompt {
   createdAt: string;
 }
 
+export interface AgentRetryState {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  reason?: string;
+}
+
 export interface ReconSummary {
   dom?: {
     url?: string;
@@ -154,10 +162,12 @@ export interface ScheduleActionPayload {
 
 export type AgentEvent =
   | { type: "status"; content?: string }
+  | { type: "retry"; attempt: number; maxRetries: number; delayMs: number; reason?: string }
+  | { type: "compaction"; beforeTokens: number; afterTokens: number; foldedGroups: number; preservedSpecs?: number; mode?: "checkpoint" | "emergency" }
   | { type: "thinking"; content?: string; turnId?: string }
   | { type: "done" }
   | { type: "text_delta"; content: string; turnId?: string }
-  | { type: "text_discard"; turnId: string }
+  | { type: "text_discard"; turnId: string; discardThinking?: boolean }
   | { type: "error"; content: string }
   | { type: "graph_patch"; patches: GraphPatchOp[] }
   | { type: "workflow_operation"; requestId: string; operation: WorkflowOperation }
@@ -176,7 +186,7 @@ export type AgentFeedPart =
   | { type: "text"; content: string; turnId?: string }
   | { type: "error"; content: string }
   | { type: "tool_call"; toolName: string; toolArgs: ToolArgs; result?: ToolResult | null }
-  | Extract<AgentEvent, { type: "recon_summary" | "dry_run_report" | "output_review" | "node_setup_required" | "user_question" | "schedule_action" }>;
+  | Extract<AgentEvent, { type: "compaction" | "recon_summary" | "dry_run_report" | "output_review" | "node_setup_required" | "user_question" | "schedule_action" }>;
 
 export interface AgentFeedItem {
   id: string;
@@ -200,6 +210,9 @@ export interface AgentThreadRecord extends AgentThreadSummary {
 }
 const LOCAL_PREFIX = "dscrawler_agent_threads_v1:";
 const LEGACY_LOCAL_PREFIX = "geefox_agent_threads_v1:";
+const STREAM_CONNECT_MAX_RETRIES = 5;
+const STREAM_CONNECT_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 32000] as const;
+const RETRYABLE_CONNECT_HTTP_STATUS = new Set([429, 502, 503, 504]);
 const BROWSER_TOOLS = new Set([
   "actuator_recon_page",
   "actuator_interact_and_recon",
@@ -208,6 +221,23 @@ const BROWSER_TOOLS = new Set([
   "actuator_inspect_api",
   "actuator_view_screenshot",
 ]);
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function summarizeFeedPart(part: AgentFeedPart): string | null {
   switch (part.type) {
@@ -385,9 +415,13 @@ export function applyAgentEvent(parts: AgentFeedPart[], event: AgentEvent): Agen
       return [...parts, { type: "text", content: event.content, turnId: event.turnId }];
     }
     case "text_discard": {
-      const next = parts.filter((part) => !(part.type === "text" && part.turnId === event.turnId));
+      const next = parts.filter((part) => !(
+        (part.type === "text" || (event.discardThinking && part.type === "thinking"))
+        && part.turnId === event.turnId
+      ));
       return next.length === parts.length ? parts : next;
     }
+    case "compaction":
     case "tool_call":
     case "recon_summary":
     case "output_review":
@@ -453,7 +487,7 @@ interface AgentChatState {
   queuedPromptsByWorkflow: Record<string, QueuedAgentPrompt[]>;
   loadedWorkflows: Record<string, boolean>;
   loadingWorkflows: Record<string, boolean>;
-  activeStreamsByWorkflow: Record<string, { threadId: string; thinking: boolean }>;
+  activeStreamsByWorkflow: Record<string, { threadId: string; thinking: boolean; retry?: AgentRetryState | null }>;
   liveWorkflowsById: Record<string, GFlowWorkflow>;
 
   setDraftInput: (workflowId: string, value: string) => void;
@@ -985,11 +1019,29 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     const setWorkflowThinking = (val: boolean) => {
       set((s) => {
         const entry = s.activeStreamsByWorkflow[currentWorkflowId];
-        if (!entry || entry.threadId !== threadId || entry.thinking === val) return s;
+        if (!entry || entry.threadId !== threadId || (entry.thinking === val && !entry.retry)) return s;
         return {
           activeStreamsByWorkflow: {
             ...s.activeStreamsByWorkflow,
-            [currentWorkflowId]: { ...entry, thinking: val },
+            [currentWorkflowId]: { ...entry, thinking: val, retry: null },
+          },
+        };
+      });
+    };
+
+    const setWorkflowRetry = (retry: AgentRetryState | null) => {
+      set((s) => {
+        const entry = s.activeStreamsByWorkflow[currentWorkflowId];
+        if (!entry || entry.threadId !== threadId) return s;
+        if (retry === null && !entry.retry) return s;
+        return {
+          activeStreamsByWorkflow: {
+            ...s.activeStreamsByWorkflow,
+            [currentWorkflowId]: {
+              ...entry,
+              thinking: retry ? false : entry.thinking,
+              retry,
+            },
           },
         };
       });
@@ -1036,18 +1088,37 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     };
 
     const receiveEvent = (event: AgentEvent) => {
+      if (event.type === "retry") {
+        setWorkflowRetry({
+          attempt: event.attempt,
+          maxRetries: event.maxRetries,
+          delayMs: event.delayMs,
+          retryAt: Date.now() + event.delayMs,
+          reason: event.reason,
+        });
+        return;
+      }
       if (event.type === "status") {
+        setWorkflowRetry(null);
         setWorkflowThinking(event.content === "thinking");
         return;
       }
+      if (event.type === "compaction") {
+        setWorkflowRetry(null);
+      }
       if (event.type === "thinking") {
+        setWorkflowRetry(null);
         setWorkflowThinking(true);
         if (!event.content) return;
       }
-      if (event.type === "tool_result" || event.type === "text_discard") setWorkflowThinking(true);
+      if (event.type === "tool_result" || event.type === "text_discard") {
+        setWorkflowRetry(null);
+        setWorkflowThinking(true);
+      }
       if (event.type === "tool_call" || event.type === "done" || event.type === "error"
         || event.type === "node_setup_required" || event.type === "user_question"
         || (event.type === "text_delta" && event.content.trim())) {
+        setWorkflowRetry(null);
         setWorkflowThinking(false);
       }
       const syncThreadList = event.type !== "text_delta" && event.type !== "thinking";
@@ -1176,28 +1247,77 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     const onAbort = () => { dropPendingText(); };
     controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const resp = await fetch("/api/agent/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          messages: historyMessages,
-          workflow,
-          workflowManagement: true,
-          sessionId: workflowSessionId(workflow.id),
-          workspaceSessionId,
-          llmConfig: llmCfg?.apiKey ? llmCfg : undefined,
-          locale: getLocale(),
-        }),
+      const requestBody = JSON.stringify({
+        messages: historyMessages,
+        workflow,
+        workflowManagement: true,
+        sessionId: workflowSessionId(workflow.id),
+        workspaceSessionId,
+        llmConfig: llmCfg?.apiKey ? llmCfg : undefined,
+        locale: getLocale(),
       });
+      let resp!: Response;
+      for (let connectAttempt = 0; ; connectAttempt++) {
+        try {
+          resp = await fetch("/api/agent/chat/stream", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: requestBody,
+          });
+          if (resp.ok && resp.body) {
+            setWorkflowRetry(null);
+            break;
+          }
+          const retryableStatus = RETRYABLE_CONNECT_HTTP_STATUS.has(resp.status);
+          if (retryableStatus && connectAttempt < STREAM_CONNECT_MAX_RETRIES) {
+            const nextAttempt = connectAttempt + 1;
+            const delayMs = STREAM_CONNECT_RETRY_DELAYS_MS[connectAttempt] ?? 32000;
+            const reason = resp.status === 503
+              ? t("Agent 服务重连中 (HTTP 503)")
+              : t("连接暂时不可用 (HTTP {status})", { status: resp.status });
+            setWorkflowRetry({
+              attempt: nextAttempt,
+              maxRetries: STREAM_CONNECT_MAX_RETRIES,
+              delayMs,
+              retryAt: Date.now() + delayMs,
+              reason,
+            });
+            await sleepWithSignal(delayMs, controller.signal);
+            continue;
+          }
+          throw new Error(t("Agent HTTP {status} — 请确认 geefox-agent (:8766) 已启动", { status: resp.status }));
+        } catch (connectErr) {
+          if (controller.signal.aborted) throw connectErr;
+          const isNetworkErr = connectErr instanceof TypeError;
+          if (isNetworkErr && connectAttempt < STREAM_CONNECT_MAX_RETRIES) {
+            const nextAttempt = connectAttempt + 1;
+            const delayMs = STREAM_CONNECT_RETRY_DELAYS_MS[connectAttempt] ?? 32000;
+            setWorkflowRetry({
+              attempt: nextAttempt,
+              maxRetries: STREAM_CONNECT_MAX_RETRIES,
+              delayMs,
+              retryAt: Date.now() + delayMs,
+              reason: t("网络连接抖动"),
+            });
+            await sleepWithSignal(delayMs, controller.signal);
+            continue;
+          }
+          throw connectErr;
+        }
+      }
 
-      if (!resp.ok || !resp.body) {
+      if (!resp.body) {
         throw new Error(t("Agent HTTP {status} — 请确认 dscrawler-agent (:8766) 已启动", { status: resp.status }));
       }
 
       let receivedTerminal = false;
       for await (const { data } of readSse(resp.body)) {
         const evt = data as AgentEvent;
+        if (evt.type === "retry") {
+          receiveEvent(evt);
+          continue;
+        }
         if (evt.type === "text_delta") {
           if (!evt.content) continue;
           if (reducedMotion) {
