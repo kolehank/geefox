@@ -550,7 +550,7 @@ async def test_net_http_request_profile_artifact_and_multipart(tmp_path: Path, m
                 def guarded(*args, **kwargs):
                     assert threading.get_ident() != event_loop_thread
                     response = asyncio.run_coroutine_threadsafe(health.get("/health"), loop).result(timeout=5)
-                    assert response.json()["service"] == "geefox-actuator"
+                    assert response.json()["service"] == "dscrawler-actuator"
                     probed_stages.append(stage)
                     return operation(*args, **kwargs)
                 return guarded
