@@ -26,7 +26,7 @@ test("each service confirms consecutive misses and reports its own recovery", as
   t.mock.method(globalThis, "fetch", async (url) => {
     const actuator = url === "/api/actuator/health";
     return (actuator ? actuatorOnline : agentOnline)
-      ? Response.json({ service: actuator ? "geefox-actuator" : "geefox-agent" })
+      ? Response.json({ service: actuator ? "dscrawler-actuator" : "dscrawler-agent" })
       : Response.json({ status: "offline" }, { status: 503 });
   });
   const actuator = [], agent = [];
@@ -60,7 +60,7 @@ test("each service confirms consecutive misses and reports its own recovery", as
 test("a waiting Actuator cannot hold up the Agent or report after monitoring stops", async (t) => {
   const pending = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", url => url === "/api/actuator/health" ? pending.promise
-    : Promise.resolve(Response.json({ service: "geefox-agent" })));
+    : Promise.resolve(Response.json({ service: "dscrawler-agent" })));
   const actuator = [], agent = [];
   const stopActuator = watchServiceHealth("actuator", online => actuator.push(online));
   const stopAgent = watchServiceHealth("agent", online => agent.push(online));
@@ -69,7 +69,7 @@ test("a waiting Actuator cannot hold up the Agent or report after monitoring sto
     assert.deepEqual(agent, [true]);
     assert.deepEqual(actuator, []);
     stopActuator();
-    pending.resolve(Response.json({ service: "geefox-actuator" }));
+    pending.resolve(Response.json({ service: "dscrawler-actuator" }));
     await settle();
     assert.deepEqual(actuator, []);
   } finally {

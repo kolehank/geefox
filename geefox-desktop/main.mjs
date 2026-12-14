@@ -1254,7 +1254,7 @@ function registerGeefoxProtocol() {
           if (port) {
             const resp = await fetch(`${localOrigin(port)}/health`, { redirect: "error", signal });
             const data = await resp.json();
-            if (resp.ok && data.service === "geefox-agent" && !agentReadyLogged) {
+            if (resp.ok && data.service === "dscrawler-agent" && !agentReadyLogged) {
               agentReadyLogged = true;
               recordBootBench("AGENT_READY_MS");
             }

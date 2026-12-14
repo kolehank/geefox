@@ -10,7 +10,7 @@ export function systemHealthStatus(actuator: boolean | null, agent: boolean | nu
 export async function serviceOnline(service: DesktopService, signal: AbortSignal) {
   try {
     const response = await fetch(`/api/${service}/health`, { signal, cache: "no-store" });
-    return response.ok && (await response.json()).service === `geefox-${service}`;
+    return response.ok && (await response.json()).service === `dscrawler-${service}`;
   } catch {
     return false;
   }
