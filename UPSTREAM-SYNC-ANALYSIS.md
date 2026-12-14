@@ -181,3 +181,16 @@ template-update.mjs:4-5  /repos + https://gee-fox.github.io/geefox-templates/ind
 ### 测试基线
 
 agent 41 通过；actuator 83 通过（2 预存失败：CloakBrowser 环境类）；desktop pytest 86 通过 + node --test `test_service_health.mjs` 3 通过（2 预存失败：runtime priority / extension bridge 适配，在 5a1c926 基线即存在）；orchestrator `tsc --noEmit` 干净。全仓无冲突标记。
+
+### 预存失败修复（commit `c66e1c0`，2026-12）
+
+4 个基线失败全部修掉，**三个套件现全绿**：
+
+| 失败测试 | 根因 | 修复 |
+|---|---|---|
+| `test_cloak_profile_scope_container_isolation_artifacts_and_unlock` | **真实产品 bug**：macOS APFS 大小写不敏感，`_find_profile_dir` 先查「直接路径」（保留查询大小写），锁注册成 `ScopedMerchant` 而档案目录是 slug 小写 `scopedmerchant`，`is_profile_locked` 路径比较失败。Linux CI 区分大小写故不触发 | `_find_profile_dir` 改为 slug 规范化路径优先再查直接路径（`profile_vault.py`），跨平台均取规范大小写 |
+| `test_io_file_io_database_and_system_shell` | 环境：以 `.venv/bin/python -m pytest` 运行未激活 venv 时，`py_exe = basename(sys.executable)`（如 `python`）不在 PATH，shell 节点 `shutil.which` 失败 | 测试内把 `sys.executable` 所在目录补入 `PATH`（模拟真实终端行为） |
+| `test_initial_default_runtime_priority`（CloakBrowser 缓存探测段） | 测试按 Windows 布局写死 `chrome.exe`，macOS 检测器只找 `chrome/chromium/Chromium.app/...`，缓存无匹配后回落到真实安装；且首次修复误用 `mkdir(parents=True)` 把末级建成目录导致 `is_file` 为 False | 测试改为按平台选可执行文件名（darwin 用 `Chromium.app/Contents/MacOS/Chromium`），并先建版本目录再建父目录再 `touch` |
+| `test_agent_adaptation_for_extension_bridge` | 白标遗留：测试 mock 的桌面健康响应仍是 `service: "geefox-desktop"`，与我们的 `dscrawler-desktop` 不匹配 | mock 改为 `dscrawler-desktop`；顺带把 `test_clean_user_browser_env` 扩展断言 `DSCRAWLER_*` 也被剥离 |
+
+验证：actuator 85 通过、desktop 88 通过 + node 3 通过、agent 41 通过，零失败。
