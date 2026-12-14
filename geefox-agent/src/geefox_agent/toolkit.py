@@ -1691,7 +1691,7 @@ class ActuatorToolkit:
             if checkpoint is None:
                 raise ValueError("步骤检查点已失效，请重新试跑。")
             sess = await self._get_local_session()
-            runner = ActuatorRunner(capture_step_inputs=True)
+            runner = ActuatorRunner(capture_step_inputs=True, allow_output_delivery=False)
             trace, recovery = await runner.replay_single_step(self.graph.workflow, node_id, sess, checkpoint)
             raw = trace.model_dump()
         else:
@@ -1831,12 +1831,8 @@ class ActuatorToolkit:
                       "error": scope_issues[0]["message"], "scopeIssues": scope_issues}
             return report, [], {"type": "dry_run_report", "report": report}
         graph = self._graph_state()
-        wf_dict = deepcopy(self.graph.snapshot_dict())
-        has_output = False
-        for node in wf_dict["nodes"]:
-            if node["type"] == "output.emit" and not node.get("disabled"):
-                has_output = True
-                node["config"].update(exportFormat="none", webhookUrl="")
+        wf_dict = self.graph.snapshot_dict()
+        has_output = any(node["type"] == "output.emit" and not node.get("disabled") for node in wf_dict["nodes"])
 
         max_cp_timeout = max(
             (
@@ -1883,6 +1879,7 @@ class ActuatorToolkit:
                 headless=True,
                 max_iterations_cap=cap,
                 capture_step_inputs=True,
+                allow_output_delivery=False,
                 auto_skip_human_checkpoint=False,
             )
             run_res = (await runner.run(wf_dict, session=sess)).model_dump()

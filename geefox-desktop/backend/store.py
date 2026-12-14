@@ -10,7 +10,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 import uuid
 
@@ -33,6 +33,10 @@ from backend.runtime_providers import (
 from geefox_actuator.browser.fingerprint import (
     normalize_fingerprint_config, read_profile_seed,
 )
+
+
+DataSourceGroup = Literal["manual", "schedule", "agent"]
+NON_MANUAL_DATA_SOURCES = ("schedule", "agent")
 
 
 RUNTIME_NAMES = {
@@ -85,6 +89,7 @@ MIGRATION_TABLES: tuple[str, ...] = (
     "runtime_profiles",
     "rules",
     "task_runs",
+    "task_failure_notifications",
     "desktop_settings",
     "desktop_preferences",
     "agent_conversations",
@@ -721,6 +726,17 @@ class DesktopStore:
                     conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN proxy_name {s_str}")
 
                 sch_columns = adapter.table_columns(conn, "scheduled_jobs")
+                if "failure_policy_json" not in sch_columns:
+                    conn.execute(f"ALTER TABLE {t('scheduled_jobs')} ADD COLUMN failure_policy_json {l_txt}")
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("task_failure_notifications")} (
+                        run_id {pk} NOT NULL, profile_id {pk} NOT NULL, channel_order INTEGER NOT NULL,
+                        profile_name {s_str}, status {pk} NOT NULL, error_message {l_txt},
+                        PRIMARY KEY (run_id, profile_id)
+                    )
+                    """
+                )
                 if "proxy_mode" not in sch_columns:
                     conn.execute(f"ALTER TABLE {t('scheduled_jobs')} ADD COLUMN proxy_mode {pk} NOT NULL DEFAULT 'inherit'")
                 if "proxy_id" not in sch_columns:
@@ -732,6 +748,7 @@ class DesktopStore:
 
                 # Indexes across all 3 engines
                 adapter.create_index_safe(conn, "task_runs_status_idx", "task_runs", "status")
+                adapter.create_index_safe(conn, "idx_task_failure_notify_status", "task_failure_notifications", "status")
                 adapter.create_index_safe(conn, "idx_task_runs_schedule_status", "task_runs", "schedule_id, status")
                 adapter.create_index_safe(conn, "idx_task_runs_queue_seq", "task_runs", "queue_seq")
                 adapter.create_index_safe(conn, "agent_conversations_rule_idx", "agent_conversations", "rule_id, updated_at")
@@ -829,14 +846,20 @@ class DesktopStore:
         tbl_tasks = self._db.t("task_runs")
         tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"UPDATE {self._db.t('task_failure_notifications')} SET status = 'unknown', error_message = ? WHERE status = 'sending'",
+                ("发送期间服务中断，送达状态未知。",),
+            )
             active_rows = conn.execute(
                 f"""
-                SELECT run_id, completed_steps, total_steps, datasets_json
+                SELECT run_id, completed_steps, total_steps, datasets_json, trigger_source, request_json
                 FROM {tbl_tasks}
                 WHERE status IN ('running', 'pausing', 'paused')
                 """
             ).fetchall()
             for r in active_rows:
+                if r["trigger_source"] == "schedule":
+                    self._enqueue_failure_notifications(conn, r["run_id"], r["request_json"])
                 try:
                     datasets = json.loads(r["datasets_json"] or "{}")
                     total_rows = sum(
@@ -1370,21 +1393,28 @@ class DesktopStore:
         with self._lock, closing(self._connect()) as conn, conn:
             self._db.upsert(conn, "desktop_settings", ("key",), {"key": "task_parallelism", "value": int(value)})
 
-    def capture_step_screenshots(self) -> bool:
+    def _bool_setting(self, key: str, default: bool) -> bool:
         tbl = self._db.t("desktop_settings")
         kcol = self._db._ident("key")
         with self._lock, closing(self._connect()) as conn:
-            row = conn.execute(f"SELECT value FROM {tbl} WHERE {kcol} = 'capture_step_screenshots'").fetchone()
-            return bool(row["value"]) if row is not None else DEFAULT_CAPTURE_STEP_SCREENSHOTS
+            row = conn.execute(f"SELECT value FROM {tbl} WHERE {kcol} = ?", (key,)).fetchone()
+            return bool(row["value"]) if row is not None else default
+
+    def _set_bool_setting(self, key: str, enabled: bool) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            self._db.upsert(conn, "desktop_settings", ("key",), {"key": key, "value": int(enabled)})
+
+    def capture_step_screenshots(self) -> bool:
+        return self._bool_setting("capture_step_screenshots", DEFAULT_CAPTURE_STEP_SCREENSHOTS)
 
     def set_capture_step_screenshots(self, enabled: bool) -> None:
-        with self._lock, closing(self._connect()) as conn, conn:
-            self._db.upsert(
-                conn,
-                "desktop_settings",
-                ("key",),
-                {"key": "capture_step_screenshots", "value": 1 if enabled else 0},
-            )
+        self._set_bool_setting("capture_step_screenshots", enabled)
+
+    def skip_agent_run_data(self) -> bool:
+        return self._bool_setting("skip_agent_run_data", True)
+
+    def set_skip_agent_run_data(self, enabled: bool) -> None:
+        self._set_bool_setting("skip_agent_run_data", enabled)
 
     @staticmethod
     def _coerce_scheduler_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -1547,7 +1577,8 @@ class DesktopStore:
                 for r in rows
             ]
             return {"tasks": tasks, "page": page, "pageSize": page_size, "total": total, "stats": dict(stats),
-                    "maxParallel": self.max_parallel_tasks(), "captureStepScreenshots": self.capture_step_screenshots()}
+                    "maxParallel": self.max_parallel_tasks(), "captureStepScreenshots": self.capture_step_screenshots(),
+                    "skipAgentRunData": self.skip_agent_run_data()}
 
     def get_task(self, run_id: str) -> dict[str, Any]:
         tbl_tasks = self._db.t("task_runs")
@@ -1579,6 +1610,15 @@ class DesktopStore:
                 "proxyId": r["proxy_id"],
                 "proxyName": r["proxy_name"],
                 "workflowSnapshot": read_workflow(r["workflow_snapshot_json"]),
+                "failureNotifications": [
+                    {"profileId": n["profile_id"], "profileName": n["profile_name"],
+                     "status": n["status"], "error": n["error_message"]}
+                    for n in conn.execute(
+                        f"""SELECT profile_id, profile_name, status, error_message
+                            FROM {self._db.t('task_failure_notifications')} WHERE run_id = ? ORDER BY channel_order""",
+                        (run_id,),
+                    ).fetchall()
+                ] if r["trigger_source"] == "schedule" and r["status"] == "failed" else [],
                 "traces": json.loads(r["traces_json"]),
                 "datasets": json.loads(r["datasets_json"]),
                 "queuedAt": r["started_at"],
@@ -1717,6 +1757,7 @@ class DesktopStore:
             if row["status"] not in ("completed", "failed", "stopped"):
                 return False
             rule_id = row["rule_id"]
+            conn.execute(f"DELETE FROM {self._db.t('task_failure_notifications')} WHERE run_id = ?", (run_id,))
             conn.execute(f"DELETE FROM {tbl_tasks} WHERE run_id = ?", (run_id,))
             latest = conn.execute(
                 f"SELECT run_id, status, total_rows, started_at FROM {tbl_tasks} WHERE rule_id = ? ORDER BY queue_seq DESC, started_at DESC LIMIT 1",
@@ -1775,7 +1816,9 @@ class DesktopStore:
         tbl_tasks = self._db.t("task_runs")
         tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            cur = conn.execute(f"SELECT total_steps FROM {tbl_tasks} WHERE run_id = ?", (run_id,)).fetchone()
+            cur = conn.execute(
+                f"SELECT total_steps, trigger_source, request_json FROM {tbl_tasks} WHERE run_id = ?", (run_id,),
+            ).fetchone()
             total_steps = cur["total_steps"] if cur else completed_steps
             completed_steps = min(completed_steps, total_steps)
             if status == "completed":
@@ -1809,11 +1852,48 @@ class DesktopStore:
                 ),
             )
             if finished.rowcount:
+                if status == "failed" and cur["trigger_source"] == "schedule":
+                    self._enqueue_failure_notifications(conn, run_id, cur["request_json"])
                 conn.execute(
                     f"UPDATE {tbl_rules} SET last_run_status = ?, last_run_rows = ? WHERE id = ? AND last_run_id = ?",
                     (status, total_rows, rule_id, run_id),
                 )
         return self.get_task(run_id)
+
+    def _enqueue_failure_notifications(self, conn: DBConnection, run_id: str, request_json: str | None) -> None:
+        ids = json.loads(request_json or "{}").get("failureNotifyProfileIds", [])
+        conn.executemany(
+            f"""INSERT INTO {self._db.t('task_failure_notifications')} (run_id, profile_id, channel_order, status)
+                VALUES (?, ?, ?, 'pending')""",
+            [(run_id, profile_id, i) for i, profile_id in enumerate(dict.fromkeys(ids)) if profile_id],
+        )
+
+    def claim_failure_notification(self) -> dict[str, Any] | None:
+        notices, runs = self._db.t("task_failure_notifications"), self._db.t("task_runs")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.begin_immediate()
+            row = conn.execute(
+                f"""SELECT n.run_id, n.profile_id, r.schedule_name, r.rule_name, r.error_message
+                    FROM {notices} n JOIN {runs} r ON r.run_id = n.run_id
+                    WHERE n.status = 'pending' ORDER BY r.finished_at, n.run_id, n.channel_order LIMIT 1"""
+            ).fetchone()
+            if row is None:
+                return None
+            claimed = conn.execute(
+                f"UPDATE {notices} SET status = 'sending' WHERE run_id = ? AND profile_id = ? AND status = 'pending'",
+                (row["run_id"], row["profile_id"]),
+            )
+            return dict(row) if claimed.rowcount else None
+
+    def finish_failure_notification(
+        self, run_id: str, profile_id: str, status: str, *, name: str | None = None, error: str | None = None,
+    ) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"""UPDATE {self._db.t('task_failure_notifications')} SET status = ?, profile_name = ?, error_message = ?
+                    WHERE run_id = ? AND profile_id = ? AND status = 'sending'""",
+                (status, name, error, run_id, profile_id),
+            )
 
     @staticmethod
     def _agent_row_to_summary(row: Any) -> dict[str, Any]:
@@ -1994,6 +2074,7 @@ class DesktopStore:
             "proxyId": proxy_id,
             "proxyName": proxy_name,
             "inputs": inputs,
+            "failureNotifyProfileIds": json.loads(row["failure_policy_json"] or "{}").get("profiles", []),
             "headless": None if row["headless"] is None else bool(row["headless"]),
             "overlapPolicy": row["overlap_policy"] or "skip",
             "misfirePolicy": row["misfire_policy"] or "skip",
@@ -2109,6 +2190,7 @@ class DesktopStore:
         misfire_grace_sec: int = 1800,
         next_run_at: str | None = None,
         created_by: str = "user",
+        failure_notify_profile_ids: list[str] | None = None,
         proxy_mode: str = "inherit",
         proxy_id: str | None = None,
         schedule_id: str | None = None,
@@ -2125,8 +2207,8 @@ class DesktopStore:
                     timezone, runtime_id, inputs_json, headless, overlap_policy, misfire_policy,
                     misfire_grace_sec, next_run_at, last_triggered_at, last_trigger_status,
                     last_run_id, last_error, run_count, skip_count, created_by, proxy_mode, proxy_id,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, 0, ?, ?, ?, ?, ?)
+                    created_at, updated_at, failure_policy_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -2150,6 +2232,7 @@ class DesktopStore:
                     proxy_id,
                     now,
                     now,
+                    json.dumps({"profiles": failure_notify_profile_ids or []}),
                 ),
             )
         return self.get_schedule(sid)
@@ -2175,6 +2258,7 @@ class DesktopStore:
         next_run_at: str | None = None,
         proxy_mode: str = "inherit",
         proxy_id: str | None = None,
+        failure_notify_profile_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         t_jobs = self._db.t("scheduled_jobs")
@@ -2186,7 +2270,8 @@ class DesktopStore:
                 SET name = ?, rule_id = ?, enabled = ?, status = ?, mode = ?, config_json = ?,
                     summary_text = ?, timezone = ?, runtime_id = ?, inputs_json = ?, headless = ?,
                     overlap_policy = ?, misfire_policy = ?, misfire_grace_sec = ?,
-                    next_run_at = ?, proxy_mode = ?, proxy_id = ?, last_error = NULL, updated_at = ?
+                    next_run_at = ?, proxy_mode = ?, proxy_id = ?, last_error = NULL, updated_at = ?,
+                    failure_policy_json = coalesce(?, failure_policy_json)
                 WHERE id = ?
                 """,
                 (
@@ -2208,6 +2293,7 @@ class DesktopStore:
                     proxy_mode or "inherit",
                     proxy_id,
                     now,
+                    json.dumps({"profiles": failure_notify_profile_ids}) if failure_notify_profile_ids is not None else None,
                     schedule_id,
                 ),
             )
@@ -3174,13 +3260,15 @@ class DesktopStore:
         except (KeyError, IndexError, TypeError):
             raw_cache_refs = None
         cache_refs = cls._parse_cache_refs(raw_cache_refs)
+        trigger_source = row["trigger_source"] or "manual"
         out = {
             "id": row["id"],
             "runId": row["run_id"],
             "ruleId": row["rule_id"],
             "ruleName": row["rule_name"],
             "scheduleId": row["schedule_id"],
-            "triggerSource": row["trigger_source"] or "manual",
+            "triggerSource": trigger_source,
+            "sourceGroup": trigger_source if trigger_source in NON_MANUAL_DATA_SOURCES else "manual",
             "nodeId": row["node_id"],
             "datasetName": row["dataset_name"],
             "recordIndex": int(row["record_index"] or 0),
@@ -3323,6 +3411,7 @@ class DesktopStore:
         dataset_name: str | None = None,
         run_id: str | None = None,
         trigger_source: str | None = None,
+        source_group: DataSourceGroup | None = None,
         has_delivery_error: bool | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -3341,6 +3430,12 @@ class DesktopStore:
         if trigger_source and trigger_source != "all":
             criteria.append("trigger_source = ?")
             params.append(trigger_source)
+        if source_group == "manual":
+            criteria.append("trigger_source NOT IN (?, ?)")
+            params.extend(NON_MANUAL_DATA_SOURCES)
+        elif source_group is not None:
+            criteria.append("trigger_source = ?")
+            params.append(source_group)
         if has_delivery_error is True:
             criteria.append("has_delivery_error = 1")
         elif has_delivery_error is False:
@@ -3373,6 +3468,7 @@ class DesktopStore:
         dataset_name: str | None = None,
         run_id: str | None = None,
         trigger_source: str | None = None,
+        source_group: DataSourceGroup | None = None,
         has_delivery_error: bool | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -3386,6 +3482,7 @@ class DesktopStore:
             dataset_name=dataset_name,
             run_id=run_id,
             trigger_source=trigger_source,
+            source_group=source_group,
             has_delivery_error=has_delivery_error,
             date_from=date_from,
             date_to=date_to,
@@ -3490,6 +3587,7 @@ class DesktopStore:
         dataset_name: str | None = None,
         run_id: str | None = None,
         trigger_source: str | None = None,
+        source_group: DataSourceGroup | None = None,
         has_delivery_error: bool | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -3517,6 +3615,7 @@ class DesktopStore:
                 dataset_name=dataset_name,
                 run_id=run_id,
                 trigger_source=trigger_source,
+                source_group=source_group,
                 has_delivery_error=has_delivery_error,
                 date_from=date_from,
                 date_to=date_to,
@@ -3536,6 +3635,7 @@ class DesktopStore:
         dataset_name: str | None = None,
         run_id: str | None = None,
         trigger_source: str | None = None,
+        source_group: DataSourceGroup | None = None,
         has_delivery_error: bool | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -3559,6 +3659,7 @@ class DesktopStore:
                 dataset_name=dataset_name,
                 run_id=run_id,
                 trigger_source=trigger_source,
+                source_group=source_group,
                 has_delivery_error=has_delivery_error,
                 date_from=date_from,
                 date_to=date_to,
@@ -3616,6 +3717,7 @@ class DesktopStore:
             "runtime_profiles": ("id",),
             "rules": ("id",),
             "task_runs": ("run_id",),
+            "task_failure_notifications": ("run_id", "profile_id"),
             "desktop_settings": ("key",),
             "desktop_preferences": ("key",),
             "agent_conversations": ("rule_id", "id"),

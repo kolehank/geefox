@@ -3,6 +3,7 @@ import { DatePicker, Input, InputNumber, Modal, Switch, TimePicker } from "@arco
 import { CalendarClock, Clock, Plus, Sparkles, Trash2 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
+import { findPackageForTarget, useNodeCatalog } from "@/engine/nodePackages";
 import { useI18n } from "@/i18n";
 import type { DesktopRuleRecord, DesktopRuntimeProfile } from "./DesktopViews";
 import { PROXY_DISPATCH_MODE_OPTIONS, type DesktopProxyProfile, type ProxyDispatchMode } from "./proxyTypes";
@@ -179,6 +180,20 @@ export function ScheduleEditorModal({
   const [overlapPolicy, setOverlapPolicy] = useState<ScheduleOverlapPolicy>("skip");
   const [misfirePolicy, setMisfirePolicy] = useState<ScheduleMisfirePolicy>("skip");
   const [jitterSec, setJitterSec] = useState<number>(15);
+  const [notifyProfileIds, setNotifyProfileIds] = useState<string[]>([]);
+  const catalog = useNodeCatalog();
+  const notifyConfig = findPackageForTarget(catalog?.packages, "net.notify")?.nodeConfigs["net.notify"];
+  const providerOptions = notifyConfig?.configSchema?.fields.find((field) => field.key === "provider")?.options;
+  const notifyProfiles = notifyConfig?.profiles ?? catalog?.nodes.find((node) => node.type === "net.notify")
+    ?.profiles?.map((profile) => ({ ...profile, values: undefined })) ?? [];
+  const notifyOptions = notifyProfiles.map(({ id, name, valid, values }) => {
+    const provider = String(values?.provider ?? "");
+    const channel = t(providerOptions?.find((option) => option.value === provider)?.label ?? provider);
+    const displayName = valid ? name : t("{name}（配置不完整）", { name });
+    return { id, valid, displayName, channel, label: channel ? `${displayName} · ${channel}` : displayName };
+  });
+  const selectedNotifyId = notifyProfileIds.length === 1 ? notifyProfileIds[0] : undefined;
+  const missingNotifyId = selectedNotifyId && !notifyProfiles.some((profile) => profile.id === selectedNotifyId);
 
   const [preview, setPreview] = useState<SchedulePreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -262,6 +277,7 @@ export function ScheduleEditorModal({
     setProxyId(editingSchedule?.proxyId ?? initialDraft?.proxyId ?? "");
     setOverlapPolicy(editingSchedule?.overlapPolicy ?? initialDraft?.overlapPolicy ?? "skip");
     setMisfirePolicy(editingSchedule?.misfirePolicy ?? initialDraft?.misfirePolicy ?? "skip");
+    setNotifyProfileIds(editingSchedule?.failureNotifyProfileIds ?? initialDraft?.failureNotifyProfileIds ?? []);
     setJitterSec(
       sourceConfig.jitterSec !== undefined && sourceConfig.jitterSec !== null
         ? Number(sourceConfig.jitterSec)
@@ -420,6 +436,10 @@ export function ScheduleEditorModal({
       setSubmitError(t("请选择要使用的代理网络配置。"));
       return;
     }
+    if (catalog && notifyProfileIds.some((id) => !notifyProfiles.some((profile) => profile.id === id && profile.valid))) {
+      setSubmitError(t("请选择可用的通知配置，或选择「不通知」。"));
+      return;
+    }
     setSaving(true);
     try {
       const url = editingSchedule
@@ -439,6 +459,7 @@ export function ScheduleEditorModal({
           inputs: parsedInputs,
           headless: headlessMode === "default" ? null : headlessMode === "true",
           overlapPolicy,
+          failureNotifyProfileIds: notifyProfileIds,
           misfirePolicy: mode === "once" ? misfirePolicy : "skip",
           misfireGraceSec: misfireGraceMinutes <= 0 ? 0 : misfireGraceMinutes * 60,
           proxyMode,
@@ -980,6 +1001,29 @@ export function ScheduleEditorModal({
               />
             </div>
           )}
+        </div>
+
+        <div className="desktop-schedule-field">
+          <label htmlFor="schedule-notify-profile">{t("失败通知")}</label>
+          <StudioSelect id="schedule-notify-profile" aria-label={t("失败通知")} disabled={saving} loading={!catalog}
+            value={notifyProfileIds.length > 1 ? -1 : selectedNotifyId ?? ""}
+            onChange={(id: string) => setNotifyProfileIds(id ? [id] : [])}>
+            <StudioSelect.Option value="">{t("不通知")}</StudioSelect.Option>
+            {notifyProfileIds.length > 1 && <StudioSelect.Option value={-1} disabled>
+              {t("已选通知配置（{names}）", { names: notifyProfileIds.map((id) => notifyOptions.find((option) => option.id === id)?.label ?? id).join(" / ") })}
+            </StudioSelect.Option>}
+            {notifyOptions.map(({ id, valid, displayName, channel, label }) => <StudioSelect.Option key={id} value={id} disabled={!valid}>
+              <span className="flex min-w-0 max-w-full items-baseline" data-tooltip-select-value data-tooltip={label}>
+                <strong className="truncate font-semibold">{displayName}</strong>
+                {channel && <span className="shrink-0 whitespace-pre">{` · ${channel}`}</span>}
+              </span>
+            </StudioSelect.Option>)}
+            {missingNotifyId && <StudioSelect.Option value={selectedNotifyId} disabled>
+              {catalog ? t("{name}（配置已移除）", { name: selectedNotifyId }) : selectedNotifyId}
+            </StudioSelect.Option>}
+          </StudioSelect>
+          {catalog && !notifyProfiles.some((profile) => profile.valid) &&
+            <p className="desktop-schedule-notification-hint">{t("可在计划任务页的「通知配置」中添加渠道。")}</p>}
         </div>
 
         {isEditing && (

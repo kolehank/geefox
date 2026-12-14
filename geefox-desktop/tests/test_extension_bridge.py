@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +19,9 @@ from playwright.async_api import async_playwright
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from backend import extension_bridge, server
 from backend.extension_bridge import (
+    ExtensionBridgeHub,
     ExtensionBrowserProvider,
     VirtualCDPServer,
     normalize_extension_config,
@@ -609,6 +612,118 @@ def test_extension_hub_evicts_duplicate_instance_id(tmp_path: Path) -> None:
                 status = client.get("/desktop/extension/status").json()
                 assert len(status["clients"]) == 1
                 assert status["clients"][0]["product"] == "Chrome/137.0.0.0"
+
+
+def _assert_extension_install_routes(client: TestClient, expected: Path, source: Path) -> None:
+    opened = client.post("/desktop/extension/open-folder")
+    assert opened.status_code == 200 and opened.json()["path"] == str(expected)
+    status = client.get("/desktop/extension/status").json()
+    assert status["extensionDirExists"] and status["extensionDir"] == str(expected)
+    assert (expected / "manifest.json").read_bytes() == (source / "manifest.json").read_bytes()
+    for language in ("zh-CN", "en-US"):
+        wake = client.get("/desktop/extension/wake", params={"lang": language})
+        assert wake.status_code == 200
+        assert str(expected) in html.unescape(wake.text)
+        assert str(source) not in html.unescape(wake.text)
+
+
+@pytest.mark.parametrize("initially_blocked", [False, True])
+def test_macos_extension_installation_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initially_blocked: bool) -> None:
+    resources = tmp_path / "DsCrawler.app" / "Contents" / "Resources"
+    source = resources / "extension"
+    source.mkdir(parents=True)
+    (source / "manifest.json").write_text('{"manifest_version":3}', encoding="utf-8")
+    mac_home = tmp_path / "Mac User"
+    support = mac_home / "Library" / "Application Support"
+    expected = support / "DsCrawler" / "Browser Extension"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: mac_home))
+    monkeypatch.setattr(extension_bridge, "__file__", str(resources / "backend" / "extension_bridge.py"))
+    monkeypatch.setattr(extension_bridge, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(extension_bridge, "discover_user_browser_profiles", lambda kind: [])
+    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="darwin"))
+    finder = MagicMock()
+    monkeypatch.setattr(server, "subprocess", SimpleNamespace(Popen=finder))
+
+    if initially_blocked:
+        support.parent.mkdir(parents=True)
+        support.touch()  # Prevent the export until the next user-initiated attempt.
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist")
+    with TestClient(app) as client:
+        if initially_blocked:
+            status = client.get("/desktop/extension/status").json()
+            assert not status["extensionDirExists"] and not status["extensionDir"]
+            wake = client.get("/desktop/extension/wake", params={"lang": "zh-CN"})
+            assert "重新准备并打开扩展目录" in wake.text
+            assert str(source) not in html.unescape(wake.text)
+            assert client.post("/desktop/extension/open-folder").status_code == 500
+            finder.assert_not_called()
+            support.unlink()
+        else:
+            assert client.get("/desktop/extension/status").json()["extensionDir"] == str(expected)
+
+        _assert_extension_install_routes(client, expected, source)
+        finder.assert_called_once_with(["open", str(expected)])
+
+
+@pytest.mark.parametrize("custom_xdg", [True, False])
+def test_linux_appimage_extension_survives_remount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom_xdg: bool) -> None:
+    user_home = tmp_path / "linux-user"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+    if custom_xdg:
+        data_home = tmp_path / "User Data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    else:
+        data_home = user_home / ".local" / "share"
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    expected = data_home / "dscrawler" / "browser-extension"
+    image = tmp_path / "DsCrawler.AppImage"
+    image.touch()
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setattr(extension_bridge, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(extension_bridge, "discover_user_browser_profiles", lambda kind: [])
+    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="linux"))
+    opener = MagicMock()
+    monkeypatch.setattr(server, "subprocess", SimpleNamespace(Popen=opener))
+
+    for mount in (".mount_DsCrawler123", ".mount_DsCrawler456"):
+        appdir = tmp_path / mount
+        monkeypatch.setenv("APPDIR", str(appdir))
+        resources = appdir / "resources"
+        source = resources / "extension"
+        source.mkdir(parents=True)
+        (source / "manifest.json").write_text('{"manifest_version":3}', encoding="utf-8")
+        (source / "worker.js").write_text(f"// bundle {mount}", encoding="utf-8")
+        monkeypatch.setattr(extension_bridge, "__file__", str(resources / "backend" / "extension_bridge.py"))
+        app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist")
+        with TestClient(app) as client:
+            _assert_extension_install_routes(client, expected, source)
+            assert (expected / "worker.js").read_text(encoding="utf-8") == f"// bundle {mount}"
+            opener.assert_called_once_with(["xdg-open", str(expected)])
+            opener.reset_mock()
+
+
+@pytest.mark.parametrize(("platform", "relative_source"), [
+    ("darwin", "repo/geefox-extension"),
+    ("linux", "opt/DsCrawler/resources/extension"),
+    ("win32", "Program Files/DsCrawler/resources/extension"),
+])
+def test_stable_extension_source_used_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, relative_source: str,
+) -> None:
+    source = tmp_path / relative_source
+    source.mkdir(parents=True)
+    (source / "manifest.json").write_text("{}", encoding="utf-8")
+    if platform == "win32":
+        monkeypatch.setenv("APPIMAGE", str(tmp_path / "DsCrawler.AppImage"))
+        monkeypatch.setenv("APPDIR", str(source.parent))
+    else:
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        monkeypatch.delenv("APPDIR", raising=False)
+    monkeypatch.setattr(extension_bridge, "sys", SimpleNamespace(platform=platform))
+    with patch.object(extension_bridge, "prepare_extension_folder") as export:
+        hub = ExtensionBridgeHub(store=MagicMock(), extension_dir=source)
+        assert hub.prepare_extension_dir() == source
+        export.assert_not_called()
 
 
 def test_extension_i18n_locales_and_wake_html(tmp_path: Path) -> None:

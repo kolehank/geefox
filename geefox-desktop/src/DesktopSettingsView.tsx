@@ -82,7 +82,7 @@ function storageDraftFromStatus(status: StorageStatus | null | undefined): Stora
 }
 
 export default function DesktopSettingsView({
-  general, startupMenus, dataDir, maxParallel, captureStepScreenshots, schedulerSettings,
+  general, startupMenus, dataDir, maxParallel, captureStepScreenshots, skipAgentRunData, schedulerSettings,
   storageStatus, outputTargets, initialTab,
   updatePrefs, updateState, updateRuntime,
   onSaveUpdatePrefs, onCheckUpdateManual, onOpenUpdateModal, onOpenExternalUrl, onChangeLanguage,
@@ -93,6 +93,7 @@ export default function DesktopSettingsView({
   dataDir?: string;
   maxParallel: number;
   captureStepScreenshots: boolean;
+  skipAgentRunData: boolean;
   schedulerSettings: DesktopSchedulerSettings;
   storageStatus?: StorageStatus | null;
   outputTargets?: OutputTargetProfile[];
@@ -109,6 +110,7 @@ export default function DesktopSettingsView({
   onSaveTaskSettings: (settings: {
     maxParallel?: number;
     captureStepScreenshots?: boolean;
+    skipAgentRunData?: boolean;
     schedulerSettings?: Partial<DesktopSchedulerSettings>;
   }) => Promise<void>;
   onPreviewTheme: (theme: DesktopTheme | null) => void;
@@ -132,6 +134,7 @@ export default function DesktopSettingsView({
   const [draft, setDraft] = useState<Partial<DesktopGeneralSettings>>({});
   const [draftLimit, setDraftLimit] = useState<number | null>();
   const [draftStepScreenshots, setDraftStepScreenshots] = useState<boolean | undefined>();
+  const [draftSkipAgentRunData, setDraftSkipAgentRunData] = useState<boolean>();
   const [draftScheduler, setDraftScheduler] = useState<Partial<DesktopSchedulerSettings>>({});
   const [agentSettings, setAgentSettings] = useState<AgentModelSettings | null>(null);
   const [agentDraft, setAgentDraft] = useState<AgentModelDraft>({});
@@ -158,11 +161,13 @@ export default function DesktopSettingsView({
     || launchChanged || settings.autoSaveWorkflow !== general.autoSaveWorkflow;
   const limitChanged = limit !== maxParallel;
   const screenshotsChanged = stepScreenshots !== captureStepScreenshots;
+  const skipAgentData = draftSkipAgentRunData ?? skipAgentRunData;
+  const skipAgentDataChanged = skipAgentData !== skipAgentRunData;
   const schedulerChanged = effectiveScheduler.recurringMisfirePolicy !== schedulerSettings.recurringMisfirePolicy
     || effectiveScheduler.misfireGraceMinutes !== schedulerSettings.misfireGraceMinutes
     || effectiveScheduler.detectSleepWakeMisfire !== schedulerSettings.detectSleepWakeMisfire
     || effectiveScheduler.startupCatchupDelaySec !== schedulerSettings.startupCatchupDelaySec;
-  const taskSettingsChanged = limitChanged || screenshotsChanged || schedulerChanged;
+  const taskSettingsChanged = limitChanged || screenshotsChanged || skipAgentDataChanged || schedulerChanged;
   const validLimit = limit !== null && Number.isInteger(limit) && limit >= 1 && limit <= 8;
   const modelBaseUrl = agentDraft.baseUrl ?? agentSettings?.baseUrl ?? "";
   const modelName = agentDraft.model ?? agentSettings?.model ?? "";
@@ -288,10 +293,12 @@ export default function DesktopSettingsView({
         await onSaveTaskSettings({
           ...(limitChanged && limit !== null ? { maxParallel: limit } : {}),
           ...(screenshotsChanged ? { captureStepScreenshots: stepScreenshots } : {}),
+          ...(skipAgentDataChanged ? { skipAgentRunData: skipAgentData } : {}),
           ...(Object.keys(schedulerPatch).length ? { schedulerSettings: schedulerPatch } : {}),
         });
         setDraftLimit(undefined);
         setDraftStepScreenshots(undefined);
+        setDraftSkipAgentRunData(undefined);
         setDraftScheduler({});
         savedAny = true;
       }
@@ -656,6 +663,19 @@ export default function DesktopSettingsView({
                     checked={settings.autoSaveWorkflow}
                     disabled={saving}
                     onChange={(enabled) => setDraft((current) => ({ ...current, autoSaveWorkflow: enabled }))}
+                  />
+                </div>
+                <div className="desktop-settings-row">
+                  <div>
+                    <strong id="desktop-settings-agent-data-label">{t("Agent 编排时发起的试跑和运行不入库")}</strong>
+                    <p id="desktop-settings-agent-data-help">{t("开启后，Agent 发起的试跑和运行只预览「标准结果输出」。关闭后，整流程试跑可写入数据中心，正式运行按节点配置投递。")}</p>
+                  </div>
+                  <Switch
+                    aria-labelledby="desktop-settings-agent-data-label"
+                    aria-describedby="desktop-settings-agent-data-help"
+                    checked={skipAgentData}
+                    disabled={saving}
+                    onChange={setDraftSkipAgentRunData}
                   />
                 </div>
               </div>

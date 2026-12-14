@@ -1872,6 +1872,8 @@ def test_scheduler_settings_defaults_and_offline_misfire_policies(tmp_path: Path
         store: DesktopStore = app.state.desktop_store
         scheduler = app.state.desktop_scheduler
 
+        # Only the simulated clock below should claim the scheduled catch-up runs.
+        client.portal.call(scheduler.close)
         boot = client.get("/desktop/bootstrap").json()
         assert boot["schedulerSettings"] == {
             "recurringMisfirePolicy": "skip",
@@ -2197,6 +2199,100 @@ def test_data_center_emit_records_query_export_delete_and_studio_guards(tmp_path
         assert del_res.status_code == 200 and del_res.json()["deleted"] == 2
         assert client.get("/desktop/data/records").json()["total"] == 2
         assert client.get(f"/desktop/tasks/{task_run_id}").json()["status"] == "completed"
+
+
+def test_data_center_source_groups_filter_historical_records_and_bulk_actions(tmp_path: Path, monkeypatch) -> None:
+    app = create_desktop_app(data_dir=tmp_path)
+    store = app.state.desktop_store
+    records = "/desktop/data/records"
+    with TestClient(app) as client:
+        for source in ("manual", "studio", "schedule", "agent"):
+            store.insert_emitted_records(
+                run_id=f"run_{source}", rule_id="rule", rule_name="Collect", trigger_source=source,
+                node_id="emit", dataset_name="items", items=[{"source": source}],
+            )
+        for group, sources in (("manual", {"manual", "studio"}), ("schedule", {"schedule"}), ("agent", {"agent"})):
+            page = client.get(records, params={"sourceGroup": group}).json()
+            assert page["total"] == len(sources)
+            assert {r["triggerSource"] for r in page["records"]} == sources
+            assert {r["sourceGroup"] for r in page["records"]} == {group}
+        manual_page = client.get(records, params={"sourceGroup": "manual", "limit": 1, "offset": 1}).json()
+        assert manual_page["total"] == 2 and len(manual_page["records"]) == 1
+        detail = client.get(f"{records}/{manual_page['records'][0]['id']}").json()["record"]
+        assert detail["sourceGroup"] == "manual"
+        assert client.get(records, params={"triggerSource": "studio"}).json()["total"] == 1
+
+        filters = {"sourceGroup": "manual"}
+        exported = client.post(f"{records}/export", json={**filters, "format": "json"}).json()
+        assert {(row["triggerSource"], row["sourceGroup"]) for row in exported} == {("manual", "manual"), ("studio", "manual")}
+        target = client.post("/desktop/output-targets", json={
+            "name": "Test", "kind": "webhook", "config": {"url": "https://example.invalid/test"},
+        }).json()["target"]
+        deliver = AsyncMock(return_value={"status": "ok", "kind": "webhook"})
+        monkeypatch.setattr("backend.server.deliver_to_profile", deliver)
+        redelivered = client.post(f"{records}/redeliver", json={**filters, "targetId": target["id"]}).json()
+        assert redelivered["succeeded"] == 2
+        assert {call.kwargs["context"].trigger_source for call in deliver.await_args_list} == {"studio", "manual"}
+        assert client.post(f"{records}/delete", json={"sourceGroup": "typo"}).status_code == 422
+        assert client.post(f"{records}/delete", json=filters).json()["deleted"] == 2
+        assert {r["sourceGroup"] for r in client.get(records).json()["records"]} == {"agent", "schedule"}
+
+
+def test_agent_output_policy_respects_origin_targets_and_saved_preference(tmp_path: Path, monkeypatch) -> None:
+    from geefox_actuator.engine import output_sinks
+
+    webhook = AsyncMock(return_value="test receiver")
+    monkeypatch.setattr(output_sinks, "deliver_webhook", webhook)
+    monkeypatch.setattr(DesktopChromiumProvider, "validate", lambda self: None)
+    app = create_desktop_app(data_dir=tmp_path)
+    config = {"source": {"$kind": "literal", "value": [{"title": "sample"}]}, "datasetName": "preview",
+              "outputTargets": ["local_db", "webhook"], "webhookUrl": "https://example.invalid/test"}
+    workflow = {"id": "test_output_policy", "nodes": [
+        {"id": "n_emit", "slug": "emit", "label": "Output", "type": "output.emit", "config": config},
+    ]}
+
+    with TestClient(app) as client:
+        def run(**options):
+            response = client.post("/runs", json={"workflow": workflow, "captureStepFrames": False, **options})
+            assert response.status_code == 200
+            result = response.json()
+            assert result["status"] == "completed", result.get("error")
+            assert result["datasets"]["preview"] == [{"title": "sample"}]
+            return result["nodeOutputs"]["emit"]
+
+        assert client.get("/desktop/bootstrap").json()["skipAgentRunData"] is True
+        assert client.get("/desktop/tasks/settings").json()["skipAgentRunData"] is True
+        assert run(source="agent_dry_run", maxIterationsCap=1)["deliverySkipped"]
+        assert run(source="agent_full_run")["deliverySkipped"]
+        assert run(requestId="agent_legacy")["deliverySkipped"]
+        assert client.get("/desktop/data/records").json()["total"] == 0
+
+        changed = client.put("/desktop/tasks/settings", json={"skipAgentRunData": False})
+        assert changed.status_code == 200 and changed.json()["skipAgentRunData"] is False
+        assert client.get("/desktop/tasks").json()["skipAgentRunData"] is False
+        assert DesktopStore(tmp_path).skip_agent_run_data() is False
+        assert run(source="studio", sampleLimit=1)["deliverySkipped"]
+        assert run(source="agent_dry_run", sampleLimit=1)["deliverySkipped"]
+        assert client.get("/desktop/data/records").json()["total"] == 0
+
+        trial = run(source="agent_dry_run", maxIterationsCap=1)
+        assert trial["persistedCount"] == 1
+        assert [r["kind"] for r in trial["deliveries"]] == ["local_db"]
+        assert client.get("/desktop/data/records", params={"triggerSource": "agent"}).json()["total"] == 1
+
+        config["outputTargets"] = ["webhook"]
+        assert run(source="agent_dry_run")["deliverySkipped"]
+        assert client.get("/desktop/data/records").json()["total"] == 1
+        webhook.assert_not_awaited()
+
+        config["outputTargets"] = ["local_db", "webhook"]
+        assert run(source="agent_full_run")["persistedCount"] == 1
+        webhook.assert_awaited_once()
+        assert client.get("/desktop/data/records", params={"triggerSource": "agent"}).json()["total"] == 2
+        assert client.get("/desktop/data/records", params={"triggerSource": "studio"}).json()["total"] == 0
+        assert client.put("/desktop/tasks/settings", json={"skipAgentRunData": True}).json()["skipAgentRunData"]
+        assert run(source="agent_full_run")["deliverySkipped"]
+        assert client.get("/desktop/data/records").json()["total"] == 2
 
 
 def test_output_target_profiles_and_mq_sinks_dispatch(tmp_path: Path, monkeypatch) -> None:

@@ -7,6 +7,13 @@ export type ScheduleOverlapPolicy = "skip" | "queue";
 export type ScheduleMisfirePolicy = "skip" | "run_once_if_within" | "ask";
 export type RecurringMisfirePolicy = "skip" | "run_once_if_within" | "ask";
 
+export interface ScheduleFailureNotification {
+  profileId: string;
+  profileName?: string | null;
+  status: "pending" | "sending" | "sent" | "failed" | "unknown";
+  error?: string | null;
+}
+
 export interface DesktopSchedulerSettings {
   recurringMisfirePolicy: RecurringMisfirePolicy;
   misfireGraceMinutes: number;
@@ -74,6 +81,7 @@ export interface DesktopScheduleRecord {
   inputs: Record<string, unknown>;
   headless: boolean | null;
   overlapPolicy: ScheduleOverlapPolicy;
+  failureNotifyProfileIds?: string[];
   misfirePolicy: ScheduleMisfirePolicy;
   misfireGraceSec: number;
   nextRunAt: string | null;
@@ -125,6 +133,7 @@ export interface ScheduleDraftInput {
   mode: ScheduleMode;
   config: Record<string, unknown>;
   overlapPolicy?: ScheduleOverlapPolicy;
+  failureNotifyProfileIds?: string[];
   misfirePolicy?: ScheduleMisfirePolicy;
   proxyMode?: ProxyDispatchMode;
   proxyId?: string | null;

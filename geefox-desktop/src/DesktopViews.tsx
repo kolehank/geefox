@@ -13,7 +13,7 @@ import { DesktopPageHeading } from "./DesktopPageHeading";
 import { GeoIpAcceleratorCard } from "./GeoIpAcceleratorCard";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { formatDuration } from "./formatDuration";
-import { formatScheduleTimeShort } from "./scheduleTypes";
+import { formatScheduleTimeShort, type ScheduleFailureNotification } from "./scheduleTypes";
 import { t as translateGlobal, useI18n } from "@/i18n";
 import type { GFlowWorkflow, HumanCheckpointPrompt, StepTrace } from "@/protocol/types";
 import type { NodeExecStatus } from "@/store/useWorkflowStore";
@@ -236,6 +236,7 @@ export interface DesktopTaskSummary {
 }
 
 export interface DesktopTaskDetail extends DesktopTaskSummary {
+  failureNotifications?: ScheduleFailureNotification[];
   workflowSnapshot: GFlowWorkflow;
   traces: StepTrace[];
   datasets: Record<string, any[]>;
@@ -300,6 +301,7 @@ export interface DesktopTaskPage {
   pageSize: number;
   maxParallel: number;
   captureStepScreenshots?: boolean;
+  skipAgentRunData?: boolean;
   pendingCheckpoints?: PendingTaskCheckpoint[];
 }
 
@@ -1121,6 +1123,8 @@ export function RuntimeEnvView({
   };
 
   const desktopBridge = window.dsCrawlerDesktop;
+  const isMac = desktopBridge?.platform === "darwin";
+  const folderPathShortcut = isMac ? "⇧⌘G" : desktopBridge?.platform === "linux" ? "Ctrl+L" : "";
   const isManualConfig = Boolean(manualConfigIds[current.id]);
   const showCloakProgress = current.kind === "cloakbrowser" && cloakInstall !== null && (
     cloakInstall.state === "running"
@@ -1614,7 +1618,7 @@ export function RuntimeEnvView({
                         </StudioButton>
                         <StudioButton className="studio-button" onClick={() => void handleOpenExtensionFolder()}>
                           <FolderOpen size={13} />
-                          <span>{t("打开扩展目录")}</span>
+                          <span>{isMac ? t("在访达中打开扩展目录") : t("打开扩展目录")}</span>
                         </StudioButton>
                         {extStatus?.connected && (
                           <StudioButton
@@ -1697,7 +1701,9 @@ export function RuntimeEnvView({
                       </div>
                       <ol className="list-decimal pl-5 space-y-1 text-[var(--muted)] leading-relaxed">
                         <li>{t("在 Chrome 打开 chrome://extensions 或 Edge 打开 edge://extensions，开启右上角「开发者模式」。")}</li>
-                        <li>{t("点击「加载已解压的扩展程序」，选择上方「打开扩展目录」指向的文件夹。")}</li>
+                        <li>{folderPathShortcut
+                          ? t("先点「复制目录」，再在浏览器中点「加载已解压的扩展程序」。在文件夹选择窗口按 {shortcut}，粘贴路径，按回车并确认选择。", { shortcut: folderPathShortcut })
+                          : t("点击「加载已解压的扩展程序」，选择上方「打开扩展目录」指向的文件夹。")}</li>
                         <li>{t("回到 DsCrawler 点击「一键连接浏览器」，扩展将自动完成配对并建立长连接，全程无需输入任何地址或 Token。")}</li>
                       </ol>
                       {extStatus?.extensionDir && (

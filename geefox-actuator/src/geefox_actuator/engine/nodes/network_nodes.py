@@ -24,6 +24,9 @@ from geefox_actuator.engine.scope import ExecutionScope
 from geefox_actuator.models.ir import GFlowNode
 
 
+TUITUI_SEND_URL = "https://im.live.360.cn:8282/robot/message/custom/send"
+
+
 def _parse_json_obj(val: Any) -> dict[str, Any]:
     if isinstance(val, dict):
         return val
@@ -236,15 +239,65 @@ async def exec_net_notify(
     cfg = node.config
     profile_id = str(resolve_value(cfg.get("profileId", ""), scope) or "").strip()
     prof = node_manager.resolve_profile("net.notify", profile_id)
-    pvals = prof["values"]
-
-    provider = str(pvals.get("provider") or "feishu")
     title = str(resolve_value(cfg.get("title", "DsCrawler 通知"), scope) or "DsCrawler 通知")
     content = str(resolve_value(cfg.get("content", ""), scope) or "")
     fmt = str(resolve_value(cfg.get("format", "markdown"), scope) or "markdown")
     at_all = bool(resolve_value(cfg.get("atAll", False), scope))
     extra_json = _parse_json_obj(resolve_value(cfg.get("extraJson", "{}"), scope))
+    return await send_profile_notification(prof["values"], title, content, fmt=fmt, at_all=at_all, extra_json=extra_json)
 
+
+class NotificationReceiptError(ValueError):
+    """A delivery result that can be shown without exposing the remote response."""
+
+
+async def _send_tuitui_notification(
+    values: dict[str, Any], title: str, content: str, at_all: bool,
+) -> dict[str, Any]:
+    app_id = str(values.get("tuituiAppId") or "").strip()
+    secret = str(values.get("tuituiSecret") or "").strip()
+    group_id = str(values.get("tuituiGroupId") or "").strip()
+    if not (app_id and secret and group_id):
+        raise NotificationReceiptError("请填写推推机器人的 AppID、Secret 和群聊 ID。")
+    body: dict[str, Any] = {
+        "togroups": [group_id],
+        "msgtype": "text",
+        "text": {"content": f"{title}\n{content}" if title else content},
+    }
+    if at_all:
+        body["at"] = ["@all"]
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                TUITUI_SEND_URL,
+                headers={"Authorization": f"Bearer {app_id}-{secret}"},
+                json=body,
+            )
+    except httpx.TimeoutException:
+        raise httpx.TimeoutException("发送超时，请检查通知渠道是否已收到消息。") from None
+    except (httpx.RequestError, UnicodeEncodeError):
+        raise NotificationReceiptError("无法向推推发送通知，请检查网络和机器人凭据。") from None
+
+    if response.status_code != 200:
+        raise NotificationReceiptError(f"推推通知请求失败（HTTP {response.status_code}）")
+    try:
+        receipt = response.json()
+    except ValueError:
+        raise NotificationReceiptError("推推机器人返回了无效回执。") from None
+    if not isinstance(receipt, dict) or str(receipt.get("errcode")) != "0":
+        raise NotificationReceiptError("推推机器人未确认接收通知，请检查 AppID、Secret 和群聊 ID。")
+    if receipt.get("fails"):
+        raise NotificationReceiptError("推推未能发送到目标群，请检查群聊 ID 并确认机器人已加入该群。")
+    return {"sent": True, "provider": "tuitui", "status": 200, "detail": "推推已确认接收群通知。"}
+
+
+async def send_profile_notification(
+    pvals: dict[str, Any], title: str, content: str, *, fmt: str = "text", at_all: bool = False,
+    extra_json: dict[str, Any] | None = None, verify_receipt: bool = False,
+) -> dict[str, Any]:
+    provider = str(pvals.get("provider") or "feishu")
+    if provider == "tuitui":
+        return await _send_tuitui_notification(pvals, title, content, at_all)
     if provider == "smtp":
         host = str(pvals.get("smtpHost") or "").strip()
         port = int(pvals.get("smtpPort") or 465)
@@ -263,13 +316,15 @@ async def exec_net_notify(
             if use_tls and port == 465:
                 with smtplib.SMTP_SSL(host, port, timeout=15) as srv:
                     srv.login(user, pwd)
-                    srv.send_message(msg)
+                    refused = srv.send_message(msg)
             else:
                 with smtplib.SMTP(host, port, timeout=15) as srv:
                     if use_tls:
                         srv.starttls()
                     srv.login(user, pwd)
-                    srv.send_message(msg)
+                    refused = srv.send_message(msg)
+            if verify_receipt and refused:
+                raise NotificationReceiptError("邮件服务器仅接受了部分收件人。")
 
         await asyncio.to_thread(_send_email)
         return {"sent": True, "provider": "smtp", "status": 250, "detail": f"已发送邮件至 {', '.join(to_addrs)}"}
@@ -316,11 +371,16 @@ async def exec_net_notify(
         else:
             body = {"msgtype": "text", "text": {"content": f"{title}\n{content}", "mentioned_list": ["@all"] if at_all else []}}
     else:
-        body = {"title": title, "content": content, "format": fmt, **extra_json}
+        body = {"title": title, "content": content, "format": fmt, **(extra_json or {})}
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(webhook_url, json=body)
         resp.raise_for_status()
+        if verify_receipt and provider in {"feishu", "dingtalk", "wecom"}:
+            receipt = resp.json()
+            codes = [receipt[k] for k in ("code", "errcode", "StatusCode") if k in receipt]
+            if not codes or any(str(code) != "0" for code in codes):
+                raise NotificationReceiptError(f"{provider} 未确认接收通知。")
         detail = resp.text[:300]
     return {"sent": True, "provider": provider, "status": resp.status_code, "detail": detail}
 

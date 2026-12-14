@@ -1529,6 +1529,27 @@ def test_quality_check_rejects_present_but_invalid_records():
 
 
 @pytest.mark.asyncio
+async def test_offline_agent_trial_keeps_preview_without_exporting(tmp_path: Path):
+    export = tmp_path / "offline.json"
+    builder = CanvasGraphBuilder({
+        "nodes": [{"id": "emit", "slug": "emit", "label": "Output", "type": "output.emit", "config": {
+            "source": [{"title": "sample"}], "datasetName": "posts", "outputTargets": ["local_file"],
+            "exportFormat": "json", "exportPath": str(export),
+        }}],
+    })
+    toolkit = ActuatorToolkit(builder)
+    toolkit._local_session = BrowserSession(session_id=toolkit.session_id, artifact_dir=tmp_path)
+    try:
+        report, _, event = await toolkit.execute_tool("actuator_dry_run_workflow", {})
+        assert report["ok"], report["error"]
+        assert event["run"]["datasets"]["posts"] == [{"title": "sample"}]
+        assert event["run"]["traces"][-1]["output"]["deliverySkipped"]
+        assert not list(tmp_path.rglob("*.json"))
+    finally:
+        await toolkit.close()
+
+
+@pytest.mark.asyncio
 async def test_manual_sample_caps_dataset_and_suppresses_output_effects(tmp_path: Path):
     export = tmp_path / "sample.json"
     workflow = {"nodes": [

@@ -1289,6 +1289,7 @@ class DesktopScheduler:
         sch_proxy_mode = str(sch.get("proxyMode") or "inherit").strip().lower()
         sch_proxy_id = sch.get("proxyId") or None
         sch_proxy_name: str | None = None
+        preflight_error = None
         try:
             workflow = GFlowWorkflow.model_validate(workflow_snapshot)
             for field in workflow.inputs:
@@ -1315,17 +1316,20 @@ class DesktopScheduler:
                 sch_proxy_id = None
         except Exception as exc:
             err_msg = f"计划任务校验失败：{exc}"
-            if advance_schedule:
-                self.store.record_schedule_skip(
-                    sch["id"],
-                    trigger_status="error",
-                    triggered_at=now_iso,
-                    next_run_at=next_iso,
-                    status=next_status,
-                    enabled=next_enabled,
-                    error=err_msg,
-                )
-            raise ValueError(err_msg) from exc
+            if sch.get("failureNotifyProfileIds"):
+                preflight_error = err_msg
+            else:
+                if advance_schedule:
+                    self.store.record_schedule_skip(
+                        sch["id"],
+                        trigger_status="error",
+                        triggered_at=now_iso,
+                        next_run_at=next_iso,
+                        status=next_status,
+                        enabled=next_enabled,
+                        error=err_msg,
+                    )
+                raise ValueError(err_msg) from exc
 
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         task_record = self.store.create_task_run(
@@ -1337,6 +1341,8 @@ class DesktopScheduler:
             workflow_snapshot=workflow_snapshot,
             queued_request={
                 "inputs": inputs,
+                "failureNotifyProfileIds": sch.get("failureNotifyProfileIds", []),
+                "preflightError": preflight_error,
                 "headless": sch.get("headless"),
                 "proxyMode": sch_proxy_mode,
                 "proxyId": sch_proxy_id,

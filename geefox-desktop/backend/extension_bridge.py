@@ -9,7 +9,9 @@ import hmac
 import html
 import json
 import logging
+import os
 from pathlib import Path
+import sys
 import time
 from typing import Any
 from urllib.parse import quote
@@ -21,6 +23,7 @@ import websockets
 
 from geefox_actuator.browser.provider import BrowserProvider
 
+from backend.extension_install import prepare_extension_folder
 from backend.runtime_providers import (
     discover_user_browser_profiles,
     launch_user_browser_for_wake,
@@ -42,6 +45,20 @@ def resolve_extension_dir() -> Path:
         if (candidate / "manifest.json").is_file():
             return candidate.resolve()
     return candidates[-1].resolve()
+
+
+def _browser_extension_folder(source: Path) -> Path:
+    if (sys.platform == "darwin" and source.parent.parts[-2:] == ("Contents", "Resources")
+            and source.parent.parent.parent.suffix.lower() == ".app"):
+        return Path.home() / "Library" / "Application Support" / "DsCrawler" / "Browser Extension"
+    if sys.platform == "linux" and os.environ.get("APPIMAGE"):
+        mount = os.environ.get("APPDIR")
+        if mount and Path(mount).is_absolute() and source.is_relative_to(Path(mount).resolve()):
+            data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+            if not data_home.is_absolute():
+                data_home = Path.home() / ".local" / "share"
+            return data_home / "dscrawler" / "browser-extension"
+    return source
 
 
 def _resolve_wake_lang(lang: str | None = None, accept_language: str | None = None) -> str:
@@ -840,12 +857,27 @@ class ExtensionBridgeHub:
 
     def __init__(self, *, store: Any, extension_dir: Path | None = None) -> None:
         self.store = store
-        self.extension_dir = extension_dir or resolve_extension_dir()
+        self._extension_source = extension_dir or resolve_extension_dir()
+        self.extension_dir: Path | None = None
+        try:
+            self.prepare_extension_dir()
+        except OSError:
+            logger.warning("Could not prepare the browser extension directory", exc_info=True)
         self.pair_token = store.get_or_create_extension_pair_token()
         self.listen_port: int | None = None
         self._clients: dict[str, ExtensionClient] = {}
         self._wake_tokens: dict[str, float] = {}
         self._waiters: list[asyncio.Event] = []
+
+    def prepare_extension_dir(self) -> Path:
+        source = self._extension_source
+        destination = _browser_extension_folder(source)
+        if destination != source:
+            self.extension_dir = None
+            self.extension_dir = prepare_extension_folder(source, destination)
+        else:
+            self.extension_dir = source
+        return self.extension_dir
 
     def set_listen_port(self, port: int | None) -> None:
         if port and 0 < int(port) <= 65535:
@@ -902,8 +934,8 @@ class ExtensionBridgeHub:
             "connected": len(clients) > 0,
             "clients": clients,
             "listenPort": self.listen_port,
-            "extensionDir": str(self.extension_dir),
-            "extensionDirExists": (self.extension_dir / "manifest.json").is_file(),
+            "extensionDir": str(self.extension_dir) if self.extension_dir else "",
+            "extensionDirExists": bool(self.extension_dir and (self.extension_dir / "manifest.json").is_file()),
             "userProfiles": {
                 "chrome": discover_user_browser_profiles("chrome"),
                 "edge": discover_user_browser_profiles("edge"),
@@ -988,9 +1020,17 @@ class ExtensionBridgeHub:
             ensure_ascii=False,
         )
         escaped_payload = html.escape(payload, quote=True)
-        ext_dir_escaped = html.escape(str(self.extension_dir))
         resolved_lang = _resolve_wake_lang(lang)
+        ext_dir_escaped = html.escape(str(self.extension_dir)) if self.extension_dir else (
+            "Open the extension folder to prepare it again." if resolved_lang == "en-US"
+            else "请点击下方按钮，重新准备并打开扩展目录。"
+        )
+        is_mac = sys.platform == "darwin"
+        folder_shortcut = {"darwin": "⇧⌘G", "linux": "Ctrl+L"}.get(sys.platform)
         if resolved_lang == "en-US":
+            select_folder = (f"Copy the path below, click <strong>Load unpacked</strong>, then press {folder_shortcut} in the folder chooser. "
+                             "Paste the path, press Enter and confirm the folder." if folder_shortcut
+                             else "Click <strong>Load unpacked</strong> and select the folder:")
             return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1022,14 +1062,17 @@ class ExtensionBridgeHub:
       <strong>If it does not close automatically after 3 seconds, load the extension for first-time setup:</strong>
       <ol>
         <li>Open <code>chrome://extensions</code> or <code>edge://extensions</code> and enable <strong>Developer Mode</strong> in the top-right corner.</li>
-        <li>Click <strong>Load unpacked</strong> and select the folder:<br /><code>{ext_dir_escaped}</code></li>
+        <li>{select_folder}<br /><code>{ext_dir_escaped}</code></li>
         <li>After loading the extension, refresh this page to complete pairing automatically.</li>
       </ol>
-      <button type="button" onclick="fetch('/desktop/extension/open-folder', {{method:'POST'}})">Open Extension Folder</button>
+      <button type="button" onclick="fetch('/desktop/extension/open-folder', {{method:'POST'}})">{"Open Extension Folder in Finder" if is_mac else "Open Extension Folder"}</button>
     </section>
   </main>
 </body>
 </html>"""
+        select_folder = (f"复制下方路径，点击<strong>加载已解压的扩展程序</strong>。在文件夹选择窗口按 {folder_shortcut}，"
+                         "粘贴路径，按回车并确认选择。" if folder_shortcut
+                         else "点击<strong>加载已解压的扩展程序</strong>，选择目录：")
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1061,10 +1104,10 @@ class ExtensionBridgeHub:
       <strong>如果超过 3 秒仍未自动关闭，请按以下步骤首次加载扩展：</strong>
       <ol>
         <li>在地址栏打开 <code>chrome://extensions</code> 或 <code>edge://extensions</code>，开启右上角<strong>开发者模式</strong>。</li>
-        <li>点击<strong>加载已解压的扩展程序</strong>，选择目录：<br /><code>{ext_dir_escaped}</code></li>
+        <li>{select_folder}<br /><code>{ext_dir_escaped}</code></li>
         <li>安装完成后刷新本页，即可全自动完成配对并关闭此标签页。</li>
       </ol>
-      <button type="button" onclick="fetch('/desktop/extension/open-folder', {{method:'POST'}})">在资源管理器中打开扩展目录</button>
+      <button type="button" onclick="fetch('/desktop/extension/open-folder', {{method:'POST'}})">{"在访达中打开扩展目录" if is_mac else "在资源管理器中打开扩展目录" if sys.platform == "win32" else "打开扩展目录"}</button>
     </section>
   </main>
 </body>

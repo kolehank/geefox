@@ -74,9 +74,11 @@ class TaskExecution:
 
 
 class DesktopTaskQueue:
-    def __init__(self, store: DesktopStore, execute: Callable[[TaskExecution], Awaitable[None]]) -> None:
+    def __init__(self, store: DesktopStore, execute: Callable[[TaskExecution], Awaitable[None]], *,
+                 notify_failure_channels: Callable[[], None] | None = None) -> None:
         self.store = store
         self.execute = execute
+        self.notify_failure_channels = notify_failure_channels
         self.accepting = False
         self._active: dict[str, tuple[TaskExecution, asyncio.Task[None]]] = {}
         self._retry: asyncio.TimerHandle | None = None
@@ -124,6 +126,8 @@ class DesktopTaskQueue:
                 pass  # The terminal record may have been deleted while the browser was closing.
             except sqlite3.Error:
                 log.exception("Could not terminate Desktop task %s", run_id)
+        if current and current[0].request.get("failureNotifyProfileIds") and self.notify_failure_channels:
+            self.notify_failure_channels()
         self.kick()
 
     def stop(self, run_id: str) -> bool:

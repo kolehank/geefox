@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
   AlertTriangle,
+  Bell,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -21,6 +22,7 @@ import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioPagination } from "@/components/ui/StudioPagination";
 import { useI18n } from "@/i18n";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { ScheduleNotificationProfiles } from "./ScheduleNotificationProfiles";
 import type { DesktopCloseBehavior } from "./desktopPreferences";
 import {
   SCHEDULE_MODE_LABELS,
@@ -97,6 +99,7 @@ export function ScheduleManagerView({
 }) {
   const { t, locale, translateRuntimeMessage } = useI18n();
   const [query, setQuery] = useState("");
+  const [notificationProfilesOpen, setNotificationProfilesOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
   const [page, setPage] = useState(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -287,9 +290,14 @@ export function ScheduleManagerView({
               ))}
             </StudioSelect>
           </div>
-          <StudioButton className="studio-button primary-button" aria-haspopup="dialog" onClick={onCreateSchedule}>
-            <Plus size={14} aria-hidden="true" /><span>{t("新建计划任务")}</span>
-          </StudioButton>
+          <div className="flex items-center gap-2 shrink-0">
+            <StudioButton className="studio-button" aria-haspopup="dialog" onClick={() => setNotificationProfilesOpen(true)}>
+              <Bell size={14} aria-hidden="true" /><span>{t("通知配置")}</span>
+            </StudioButton>
+            <StudioButton className="studio-button primary-button" aria-haspopup="dialog" onClick={onCreateSchedule}>
+              <Plus size={14} aria-hidden="true" /><span>{t("新建计划任务")}</span>
+            </StudioButton>
+          </div>
         </div>
 
         <div className="desktop-task-table-scroll" tabIndex={0} role="region" aria-label={t("计划任务列表")} data-empty={filtered.length === 0}>
@@ -474,6 +482,7 @@ export function ScheduleManagerView({
           />
         )}
       </div>
+      {notificationProfilesOpen && <ScheduleNotificationProfiles schedules={schedules} onClose={() => setNotificationProfilesOpen(false)} />}
     </section>
   );
 }

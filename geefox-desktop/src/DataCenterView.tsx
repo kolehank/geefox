@@ -40,6 +40,7 @@ import {
   OUTPUT_TARGET_KIND_LABELS,
   type DataCenterQueryResult,
   type DataCenterStats,
+  type DataSourceGroup,
   type DeliveryReceipt,
   type EmittedRecord,
   type OutputTargetKind,
@@ -59,11 +60,11 @@ const DATE_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
-const TRIGGER_LABELS: Record<string, string> = {
-  manual: "任务中心",
-  schedule: "计划任务",
-  studio: "编排器全量",
-};
+const SOURCE_GROUPS = {
+  manual: { label: "手动发起", badge: "desktop-badge-neutral" },
+  schedule: { label: "计划任务发起", badge: "desktop-badge-accent" },
+  agent: { label: "Agent 发起", badge: "desktop-badge-success" },
+} satisfies Record<DataSourceGroup, { label: string; badge: string }>;
 
 function renderBoldValue(templateResultWithToken: string, value: ReactNode): ReactNode {
   const idx = templateResultWithToken.indexOf(BOLD_TOKEN);
@@ -117,7 +118,7 @@ export function DataCenterView({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [ruleFilter, setRuleFilter] = useState("all");
   const [datasetFilter, setDatasetFilter] = useState("all");
-  const [triggerFilter, setTriggerFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState<DataSourceGroup | "all">("all");
   const [errorOnly, setErrorOnly] = useState(false);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -191,7 +192,7 @@ export function DataCenterView({
       if (debouncedQuery.trim()) params.set("query", debouncedQuery.trim());
       if (ruleFilter !== "all") params.set("ruleId", ruleFilter);
       if (datasetFilter !== "all") params.set("datasetName", datasetFilter);
-      if (triggerFilter !== "all") params.set("triggerSource", triggerFilter);
+      if (sourceFilter !== "all") params.set("sourceGroup", sourceFilter);
       if (errorOnly) params.set("hasDeliveryError", "true");
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
@@ -217,7 +218,7 @@ export function DataCenterView({
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedQuery, ruleFilter, datasetFilter, triggerFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice, t, translateRuntimeMessage]);
+  }, [page, debouncedQuery, ruleFilter, datasetFilter, sourceFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice, t, translateRuntimeMessage]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -275,7 +276,7 @@ export function DataCenterView({
     query: debouncedQuery.trim(),
     ruleId: ruleFilter === "all" ? null : ruleFilter,
     datasetName: datasetFilter === "all" ? null : datasetFilter,
-    triggerSource: triggerFilter === "all" ? null : triggerFilter,
+    sourceGroup: sourceFilter === "all" ? null : sourceFilter,
     hasDeliveryError: errorOnly ? true : null,
     dateFrom: dateFrom || null,
     dateTo: dateTo || null,
@@ -604,16 +605,16 @@ export function DataCenterView({
             <StudioSelect
               aria-label={t("按来源筛选")}
               className="desktop-task-status-filter"
-              value={triggerFilter}
-              onChange={(val: string) => {
-                setTriggerFilter(val);
+              value={sourceFilter}
+              onChange={(val: DataSourceGroup | "all") => {
+                setSourceFilter(val);
                 setPage(1);
               }}
             >
               <StudioSelect.Option value="all">{t("全部来源")}</StudioSelect.Option>
-              <StudioSelect.Option value="manual">{t("任务中心")}</StudioSelect.Option>
-              <StudioSelect.Option value="schedule">{t("计划任务")}</StudioSelect.Option>
-              <StudioSelect.Option value="studio">{t("编排器全量")}</StudioSelect.Option>
+              {Object.entries(SOURCE_GROUPS).map(([value, group]) => (
+                <StudioSelect.Option key={value} value={value}>{t(group.label)}</StudioSelect.Option>
+              ))}
             </StudioSelect>
 
             <div className="desktop-data-date-group" aria-label={t("入库日期筛选")}>
@@ -848,14 +849,8 @@ export function DataCenterView({
                           <div className="desktop-data-preview" title={rec.previewText}>{rec.previewText || "—"}</div>
                         </td>
                         <td>
-                          <span className={`desktop-badge ${
-                            rec.triggerSource === "schedule"
-                              ? "desktop-badge-accent"
-                              : rec.triggerSource === "studio"
-                                ? "desktop-badge-neutral"
-                                : "desktop-badge-success"
-                          }`}>
-                            {TRIGGER_LABELS[rec.triggerSource] ? t(TRIGGER_LABELS[rec.triggerSource]) : rec.triggerSource}
+                          <span className={`desktop-badge ${SOURCE_GROUPS[rec.sourceGroup].badge}`}>
+                            {t(SOURCE_GROUPS[rec.sourceGroup].label)}
                           </span>
                         </td>
                       </>
@@ -1032,15 +1027,13 @@ export function DataCenterView({
               <span className="desktop-badge desktop-badge-accent">{t("数据集：{datasetName}", { datasetName: detailRecord.datasetName })}</span>
               <span className="desktop-badge desktop-badge-neutral">
                 {t("来源：{source}", {
-                  source: TRIGGER_LABELS[detailRecord.triggerSource]
-                    ? t(TRIGGER_LABELS[detailRecord.triggerSource])
-                    : detailRecord.triggerSource,
+                  source: t(SOURCE_GROUPS[detailRecord.sourceGroup].label),
                 })}
               </span>
               <span className="desktop-badge desktop-badge-neutral tabular-nums">
                 {t("入库：{time}", { time: formatDateTime(detailRecord.emittedAt, DATE_TIME_FORMAT_OPTIONS) })}
               </span>
-              {detailRecord.triggerSource !== "studio" && (
+              {detailRecord.triggerSource !== "studio" && detailRecord.triggerSource !== "agent" && (
                 <StudioButton
                   className="studio-button"
                   onClick={() => {

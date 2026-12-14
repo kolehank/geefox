@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import smtplib
 import subprocess
 import sys
 import time
@@ -50,6 +51,7 @@ import uvicorn
 
 from backend.cloakbrowser_installer import CloakBrowserInstaller
 from backend.extension_bridge import ExtensionBridgeHub, _resolve_wake_lang
+from backend.failure_notifications import ScheduleFailureNotifier
 from backend.runtime_providers import (
     DesktopBrowserPool,
     DesktopChromiumProvider,
@@ -68,7 +70,7 @@ from backend.scheduler import (
 )
 from backend.db_adapter import DatabaseAdapter
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
-from backend.store import DesktopStore, MAX_TASK_PARALLELISM
+from backend.store import DataSourceGroup, DesktopStore, MAX_TASK_PARALLELISM
 from backend.task_queue import DesktopTaskQueue, TaskExecution, own_task_queue
 from backend.updater import DesktopUpdaterService
 from backend.windows_sidecars import contain_sidecar
@@ -85,6 +87,7 @@ from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.engine.nodes.cache_nodes import delete_cache_refs, derive_cache_refs_from_workflow
 from geefox_actuator.engine.nodes.cloak_nodes import ensure_cloak_engine
+from geefox_actuator.engine.nodes.network_nodes import NotificationReceiptError, send_profile_notification
 from geefox_actuator.engine.output_sinks import OutputEmitContext, deliver_to_profile, test_output_target
 from geefox_actuator.models.events import ActuatorEvent, StepTrace
 from geefox_actuator.models.ir import GFlowWorkflow
@@ -146,6 +149,7 @@ class SchedulerSettingsPatch(BaseModel):
 class TaskSettingsRequest(BaseModel):
     maxParallel: int | None = Field(default=None, strict=True, ge=1, le=MAX_TASK_PARALLELISM)
     captureStepScreenshots: bool | None = None
+    skipAgentRunData: bool | None = None
     schedulerSettings: SchedulerSettingsPatch | None = None
 
 
@@ -177,6 +181,7 @@ class ScheduleUpsertRequest(BaseModel):
     timezone: str = "local"
     runtimeId: str | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
+    failureNotifyProfileIds: list[str] | None = None
     headless: bool | None = None
     overlapPolicy: Literal["skip", "queue"] = "skip"
     misfirePolicy: Literal["skip", "run_once_if_within", "ask"] = "skip"
@@ -291,6 +296,12 @@ class OutputTargetTestRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class NotificationTestSendRequest(BaseModel):
+    profileId: str | None = None
+    values: dict[str, str | bool | int | float | None] = Field(default_factory=dict)
+    clearSecrets: list[str] = Field(default_factory=list)
+
+
 class DataRecordsFilterPayload(BaseModel):
     ids: list[str] | None = None
     query: str = ""
@@ -298,6 +309,7 @@ class DataRecordsFilterPayload(BaseModel):
     datasetName: str | None = None
     runId: str | None = None
     triggerSource: str | None = None
+    sourceGroup: DataSourceGroup | None = None
     hasDeliveryError: bool | None = None
     dateFrom: str | None = None
     dateTo: str | None = None
@@ -538,6 +550,8 @@ async def execute_desktop_task(
     run_id = record["runId"]
     started = time.perf_counter()
     await execution.wait_until_running()
+    if execution.request.get("preflightError"):
+        raise ValueError(execution.request["preflightError"])
     runtime = store.get_runtime(record["runtimeId"])
     if execution.request.get("headless") is not None:
         runtime = {**runtime, "headless": execution.request["headless"]}
@@ -821,6 +835,7 @@ def create_desktop_router(
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
             "taskCaptureStepScreenshots": task_page["captureStepScreenshots"],
+            "skipAgentRunData": task_page["skipAgentRunData"],
             "schedulerSettings": store.scheduler_settings(),
             "missedSchedules": store.list_missed_alerts(),
             "pendingCheckpoints": task_page["pendingCheckpoints"],
@@ -909,6 +924,15 @@ def create_desktop_router(
                          status: Literal["queued", "running", "pausing", "paused", "completed", "failed", "stopped"] | None = None) -> dict[str, Any]:
         return _enrich_task_page(store.task_page(page=page, page_size=pageSize, query=q, status=status))
 
+    @router.get("/tasks/settings")
+    def get_task_settings() -> dict[str, Any]:
+        return {
+            "maxParallel": store.max_parallel_tasks(),
+            "captureStepScreenshots": store.capture_step_screenshots(),
+            "skipAgentRunData": store.skip_agent_run_data(),
+            "schedulerSettings": store.scheduler_settings(),
+        }
+
     @router.put("/tasks/settings")
     async def update_task_settings(req: TaskSettingsRequest) -> dict[str, Any]:
         scheduler_patch = (
@@ -916,7 +940,8 @@ def create_desktop_router(
             if req.schedulerSettings is not None
             else {}
         )
-        if req.maxParallel is None and req.captureStepScreenshots is None and not scheduler_patch:
+        task_values = (req.maxParallel, req.captureStepScreenshots, req.skipAgentRunData)
+        if not scheduler_patch and all(value is None for value in task_values):
             raise HTTPException(status_code=422, detail="请至少提供一项需要更新的任务设置。")
         if req.maxParallel is not None:
             store.set_max_parallel_tasks(req.maxParallel)
@@ -930,11 +955,9 @@ def create_desktop_router(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             if scheduler is not None:
                 scheduler.notify()
-        return {
-            "maxParallel": store.max_parallel_tasks(),
-            "captureStepScreenshots": store.capture_step_screenshots(),
-            "schedulerSettings": store.scheduler_settings(),
-        }
+        if req.skipAgentRunData is not None:
+            store.set_skip_agent_run_data(req.skipAgentRunData)
+        return get_task_settings()
 
     @router.get("/tasks/{run_id}")
     async def get_task(run_id: str) -> dict[str, Any]:
@@ -1069,7 +1092,61 @@ def create_desktop_router(
             raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
         return {"deleted": run_id}
 
+    @router.post("/notification-profiles/test-send")
+    async def send_test_notification(req: NotificationTestSendRequest) -> dict[str, bool]:
+        if node_manager is None:
+            raise HTTPException(status_code=503, detail="通知配置服务暂不可用。")
+        try:
+            values, existing_id = node_manager.prepare_profile_test_values(
+                "net.notify", req.values, profile_id=req.profileId, clear_secrets=req.clearSecrets,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="无法读取已保存的通知凭据，请重新配置。") from exc
+        if req.profileId is not None and existing_id is None:
+            raise HTTPException(status_code=404, detail="所选通知配置已删除。")
+        provider = values.get("provider")
+        if provider not in ("feishu", "dingtalk", "wecom", "webhook", "smtp", "tuitui"):
+            raise HTTPException(status_code=422, detail="不支持此通知通道类型。")
+        missing = node_manager.validate_profile_values("net.notify", values)
+        if missing:
+            raise HTTPException(status_code=422, detail=f"缺少通知配置必填项：{', '.join(missing)}。")
+        if provider == "smtp":
+            port = str(values["smtpPort"])
+            if not port.isascii() or not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
+                raise HTTPException(status_code=422, detail="SMTP 端口必须是 1 到 65535 之间的整数。")
+        elif provider != "tuitui":
+            try:
+                url = httpx.URL(str(values["webhookUrl"]).strip())
+            except httpx.InvalidURL as exc:
+                raise HTTPException(status_code=422, detail="Webhook URL 格式无效。") from exc
+            if url.scheme not in ("http", "https") or not url.host:
+                raise HTTPException(status_code=422, detail="Webhook URL 必须是完整的 HTTP 或 HTTPS 地址。")
+        try:
+            await send_profile_notification(
+                values, "GeeFox 任务失败测试", "这是一条测试通知，用于验证计划任务失败通知。", verify_receipt=True,
+            )
+        except NotificationReceiptError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(status_code=502, detail=f"通知服务返回 HTTP {exc.response.status_code}。") from exc
+        except smtplib.SMTPResponseException as exc:
+            raise HTTPException(status_code=502, detail=f"邮件服务返回 SMTP {exc.smtp_code}。") from exc
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            raise HTTPException(status_code=504, detail="发送超时，请检查通知渠道是否已收到消息。") from exc
+        except Exception as exc:
+            # Remote replies and transport exceptions can contain a signed URL or SMTP credentials.
+            raise HTTPException(status_code=502, detail="通知渠道未确认接收，请检查通道地址、凭据和接收设置。") from exc
+        return {"ok": True}
+
     def _prepare_schedule_payload(req: ScheduleUpsertRequest) -> dict[str, Any]:
+        notify_ids = None
+        if req.failureNotifyProfileIds is not None:
+            notify_ids = list(dict.fromkeys(i.strip() for i in req.failureNotifyProfileIds if i.strip()))
+            if notify_ids:
+                profiles = node_manager.list_masked_profiles("net.notify") if node_manager else []
+                available = {p["id"] for p in profiles if p["valid"]}
+                if any(profile_id not in available for profile_id in notify_ids):
+                    raise HTTPException(status_code=422, detail="所选通知配置已删除或缺少必填项，请重新选择。")
         if req.workflow is not None:
             wf = {**req.workflow, "id": req.ruleId}
             rule = save_workflow(wf, None)
@@ -1138,6 +1215,7 @@ def create_desktop_router(
             "misfire_grace_sec": req.misfireGraceSec,
             "next_run_at": _to_utc_iso(next_dt) if next_dt is not None else None,
             "created_by": req.createdBy or "user",
+            "failure_notify_profile_ids": notify_ids,
             "proxy_mode": pm,
             "proxy_id": pid,
             "previewRuns": preview["nextRuns"],
@@ -1408,7 +1486,10 @@ def create_desktop_router(
 
     @router.post("/extension/open-folder")
     async def open_extension_folder() -> dict[str, Any]:
-        target = ext_hub.extension_dir
+        try:
+            target = ext_hub.prepare_extension_dir()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"打开扩展目录失败: {exc}") from exc
         if not target.is_dir():
             raise HTTPException(status_code=404, detail="找不到内置扩展目录。")
         try:
@@ -1584,6 +1665,7 @@ def create_desktop_router(
         datasetName: str | None = Query(default=None),
         runId: str | None = Query(default=None),
         triggerSource: str | None = Query(default=None),
+        sourceGroup: DataSourceGroup | None = Query(default=None),
         hasDeliveryError: bool | None = Query(default=None),
         dateFrom: str | None = Query(default=None),
         dateTo: str | None = Query(default=None),
@@ -1596,6 +1678,7 @@ def create_desktop_router(
             dataset_name=datasetName,
             run_id=runId,
             trigger_source=triggerSource,
+            source_group=sourceGroup,
             has_delivery_error=hasDeliveryError,
             date_from=dateFrom,
             date_to=dateTo,
@@ -1619,6 +1702,7 @@ def create_desktop_router(
             dataset_name=req.datasetName,
             run_id=req.runId,
             trigger_source=req.triggerSource,
+            source_group=req.sourceGroup,
             has_delivery_error=req.hasDeliveryError,
             date_from=req.dateFrom,
             date_to=req.dateTo,
@@ -1641,6 +1725,7 @@ def create_desktop_router(
                     "datasetName": r["datasetName"],
                     "runId": r["runId"],
                     "triggerSource": r["triggerSource"],
+                    "sourceGroup": r["sourceGroup"],
                     "emittedAt": r["emittedAt"],
                     "payload": r["payload"],
                 }
@@ -1759,6 +1844,7 @@ def create_desktop_router(
             dataset_name=req.datasetName,
             run_id=req.runId,
             trigger_source=req.triggerSource,
+            source_group=req.sourceGroup,
             has_delivery_error=req.hasDeliveryError,
             date_from=req.dateFrom,
             date_to=req.dateTo,
@@ -1780,6 +1866,7 @@ def create_desktop_router(
                 dataset_name=req.datasetName,
                 run_id=req.runId,
                 trigger_source=req.triggerSource,
+                source_group=req.sourceGroup,
                 has_delivery_error=req.hasDeliveryError,
                 date_from=req.dateFrom,
                 date_to=req.dateTo,
@@ -1833,6 +1920,7 @@ def create_desktop_router(
             dataset_name=req.datasetName,
             run_id=req.runId,
             trigger_source=req.triggerSource,
+            source_group=req.sourceGroup,
             has_delivery_error=req.hasDeliveryError,
             date_from=req.dateFrom,
             date_to=req.dateTo,
@@ -2140,6 +2228,7 @@ def create_desktop_app(
     core_app = create_actuator_app(
         artifact_dir=str(resolved_data / "artifacts"),
         default_capture_step_screenshots=store.capture_step_screenshots,
+        skip_agent_run_data=store.skip_agent_run_data,
         emit_context_factory=lambda wf, src: _make_emit_context(
             store,
             run_id=None,
@@ -2177,6 +2266,7 @@ def create_desktop_app(
         }
 
     node_manager.set_runtime_status_provider(_runtime_status_for_node_manager)
+    failure_notifier = ScheduleFailureNotifier(store, node_manager)
     queue = DesktopTaskQueue(
         store,
         lambda execution: execute_desktop_task(
@@ -2188,6 +2278,7 @@ def create_desktop_app(
             node_manager=node_manager,
             extension_hub=extension_hub,
         ),
+        notify_failure_channels=failure_notifier.wake,
     )
     scheduler = DesktopScheduler(store, queue, browsers)
     core_lifespan = core_app.router.lifespan_context
@@ -2203,6 +2294,7 @@ def create_desktop_app(
             )
             store.recover_interrupted_tasks()
             async with core_lifespan(app):
+                failure_notifier.wake()
                 queue.start()
                 scheduler.start()
                 try:
@@ -2214,6 +2306,7 @@ def create_desktop_app(
                     await updater_service.cancel_download()
                     await scheduler.close()
                     await queue.close()
+                    await failure_notifier.close()
                     await extension_hub.close_all()
                     await browsers.close_all()
 

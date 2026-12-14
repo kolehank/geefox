@@ -25,6 +25,7 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { WindowControls } from "./WindowControls";
 import { formatDuration } from "./formatDuration";
+import type { ScheduleFailureNotification } from "./scheduleTypes";
 import { AgentApiKeyField, getAgentKeyPlaceholder } from "./AgentApiKeyField";
 import { useI18n } from "@/i18n";
 
@@ -61,6 +62,14 @@ function ServiceStatus({ name, online }: { name: string; online: boolean }) {
     </span>
   );
 }
+
+const notificationStatuses = {
+  pending: { label: "等待发送", tone: "neutral" },
+  sending: { label: "正在发送通知", tone: "accent" },
+  sent: { label: "通知已发送", tone: "success" },
+  failed: { label: "通知发送失败", tone: "danger" },
+  unknown: { label: "送达状态未知", tone: "warning" },
+} satisfies Record<ScheduleFailureNotification["status"], { label: string; tone: string }>;
 
 function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
   task: DesktopTaskDetail;
@@ -129,6 +138,21 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
           <h3>{t("错误信息")}</h3>
           <p>{translateRuntimeMessage(task.errorMessage)}</p>
         </div>}
+        {Boolean(task.failureNotifications?.length) && <section className="desktop-task-failure-notifications">
+          <h3>{t("失败通知记录")}</h3>
+          <ul aria-live="polite">
+            {task.failureNotifications?.map(({ profileId, profileName, status, error }) => {
+              const { label, tone } = notificationStatuses[status] ?? notificationStatuses.unknown;
+              return <li key={profileId}>
+                <div>
+                  <strong>{profileName || profileId}</strong>
+                  <span className={`desktop-badge desktop-badge-${tone}`}>{t(label)}</span>
+                </div>
+                {error && <p>{translateRuntimeMessage(error)}</p>}
+              </li>;
+            })}
+          </ul>
+        </section>}
       </div>
     </aside>
   );

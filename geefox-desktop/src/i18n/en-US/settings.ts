@@ -66,6 +66,8 @@ export const DESKTOP_SETTINGS_EN_US: Record<string, string> = {
 
   // DesktopSettingsView - Workflow Editor tab
   "画布与保存": "Canvas & Saving",
+  "Agent 编排时发起的试跑和运行不入库": "Keep Agent trials and runs out of the Data Center",
+  "开启后，Agent 发起的试跑和运行只预览「标准结果输出」。关闭后，整流程试跑可写入数据中心，正式运行按节点配置投递。": "When enabled, standard output nodes only preview results during Agent trials and runs. When disabled, whole-workflow trials can write to the Data Center and full runs deliver to the targets configured on each output node.",
   "自动保存": "Auto Save",
   "在编排流程时，流程发生变更立即自动保存": "Automatically save workflow changes immediately while editing.",
 
@@ -519,6 +521,7 @@ export const DESKTOP_SETTINGS_EN_US: Record<string, string> = {
   "一键连接浏览器": "Connect Browser",
   "正在唤醒...": "Waking browser...",
   "打开扩展目录": "Open Extension Folder",
+  "在访达中打开扩展目录": "Open Extension Folder in Finder",
   "断开控制": "Release Control",
   "智能识别（优先复用已连接的浏览器）": "Auto-detect (prefer connected browser)",
   "用户配置档 (Profile)": "Browser Profile",
@@ -532,6 +535,7 @@ export const DESKTOP_SETTINGS_EN_US: Record<string, string> = {
   "复制目录": "Copy Path",
   "在 Chrome 打开 chrome://extensions 或 Edge 打开 edge://extensions，开启右上角「开发者模式」。": "Open chrome://extensions in Chrome or edge://extensions in Edge and enable Developer Mode.",
   "点击「加载已解压的扩展程序」，选择上方「打开扩展目录」指向的文件夹。": "Click \"Load unpacked\" and select the folder opened by \"Open Extension Folder\".",
+  "先点「复制目录」，再在浏览器中点「加载已解压的扩展程序」。在文件夹选择窗口按 {shortcut}，粘贴路径，按回车并确认选择。": "Click “Copy Path”, then “Load unpacked” in your browser. In the folder chooser, press {shortcut}, paste the path, press Enter and confirm the folder.",
   "回到 DsCrawler 点击「一键连接浏览器」，扩展将自动完成配对并建立长连接，全程无需输入任何地址或 Token。": "Return to DsCrawler and click \"Connect Browser\" — pairing completes automatically without entering any host or token.",
   "已打开浏览器自动配对页": "Opened browser auto-pairing page",
   "若已加载「DsCrawler」扩展，1 秒内将自动完成连接；否则请按页面指引首次加载扩展。": "If the DsCrawler extension is loaded, pairing completes within 1 second; otherwise follow the page guide.",

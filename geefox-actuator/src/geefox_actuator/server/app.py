@@ -7,6 +7,7 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -277,6 +278,7 @@ def create_actuator_app(
     default_capture_step_screenshots: Callable[[], bool] | None = None,
     emit_context_factory: Callable[[GFlowWorkflow, str], OutputEmitContext | None] | None = None,
     proxy_context_factory: Callable[[dict[str, Any] | None], ProxyResolverContext | None] | None = None,
+    skip_agent_run_data: Callable[[], bool] | None = None,
 ) -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
 
@@ -1206,8 +1208,22 @@ def create_actuator_app(
                 await hub.broadcast(req.sessionId, evt.model_dump())
 
         workflow = GFlowWorkflow.model_validate(req.workflow)
+        request_id = req.requestId or f"run_{uuid.uuid4().hex[:12]}"
+        source = req.source or ("agent_dry_run" if request_id.startswith("agent_") else "api")
+        is_agent = source == "agent" or source.startswith("agent_")
         is_full_run = req.sampleLimit is None
-        emit_ctx = emit_context_factory(workflow, "studio") if (is_full_run and emit_context_factory) else None
+        allow_delivery = is_full_run
+        if allow_delivery and is_agent:
+            allow_delivery = skip_agent_run_data is not None and not skip_agent_run_data()
+        emit_ctx = None
+        if allow_delivery and emit_context_factory:
+            emit_ctx = emit_context_factory(workflow, "agent" if is_agent else "studio")
+        if source == "agent_dry_run":
+            # Whole-workflow Agent trials can opt in to the data center only.
+            if emit_ctx is None:
+                allow_delivery = False
+            else:
+                emit_ctx = replace(emit_ctx, local_db_only=True)
 
         runner = ActuatorRunner(
             headless=req.headless,
@@ -1222,11 +1238,10 @@ def create_actuator_app(
             node_manager=node_manager,
             human_checkpoints=hub.human_checkpoints,
             auto_skip_human_checkpoint=req.autoSkipHumanCheckpoints,
-            allow_output_delivery=is_full_run,
+            allow_output_delivery=allow_delivery,
             emit_context=emit_ctx,
             proxy_context=_build_proxy_context(),
         )
-        request_id = req.requestId or f"run_{uuid.uuid4().hex[:12]}"
         if request_id in hub.runners:
             raise HTTPException(status_code=409, detail="这个运行请求已启动。")
         if req.failIfBusy and req.sessionId:
@@ -1234,7 +1249,6 @@ def create_actuator_app(
                 raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
         task = asyncio.current_task()
         assert task is not None
-        source = str(req.source or ("agent_dry_run" if str(request_id).startswith("agent_") else "api"))
         record = ActiveRunRecord(
             request_id=request_id,
             session_id=req.sessionId,

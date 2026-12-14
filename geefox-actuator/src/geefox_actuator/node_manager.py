@@ -374,7 +374,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
     "net.notify": {
         "targetId": "net.notify",
         "title": "消息通知通道配置",
-        "description": "配置飞书 / 钉钉 / 企业微信机器人、通用 Webhook 或 SMTP 邮件服务器。",
+        "description": "配置飞书、钉钉、企业微信或推推机器人，也可使用通用 Webhook 或 SMTP 邮件。",
         "supportsProfiles": True,
         "allowNodeOverride": True,
         "testable": True,
@@ -389,6 +389,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                     {"label": "飞书自定义机器人 (Feishu)", "value": "feishu"},
                     {"label": "钉钉自定义机器人 (DingTalk)", "value": "dingtalk"},
                     {"label": "企业微信机器人 (WeCom)", "value": "wecom"},
+                    {"label": "推推机器人", "value": "tuitui"},
                     {"label": "通用 JSON Webhook", "value": "webhook"},
                     {"label": "SMTP 电子邮件", "value": "smtp"},
                 ],
@@ -396,7 +397,7 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
             {
                 "key": "webhookUrl",
                 "label": "Webhook URL",
-                "kind": "string",
+                "kind": "secret",
                 "required": True,
                 "placeholder": "https://open.feishu.cn/open-apis/bot/v2/hook/...",
                 "showWhen": {"provider": ["feishu", "dingtalk", "wecom", "webhook"]},
@@ -408,6 +409,9 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                 "default": "",
                 "showWhen": {"provider": ["feishu", "dingtalk"]},
             },
+            {"key": "tuituiAppId", "label": "AppID", "kind": "string", "required": True, "showWhen": {"provider": ["tuitui"]}},
+            {"key": "tuituiSecret", "label": "Secret", "kind": "secret", "required": True, "showWhen": {"provider": ["tuitui"]}},
+            {"key": "tuituiGroupId", "label": "群聊 ID", "kind": "string", "required": True, "showWhen": {"provider": ["tuitui"]}},
             {"key": "smtpHost", "label": "SMTP 主机", "kind": "string", "required": True, "placeholder": "smtp.qq.com", "showWhen": {"provider": ["smtp"]}},
             {"key": "smtpPort", "label": "SMTP 端口", "kind": "number", "required": True, "default": 465, "showWhen": {"provider": ["smtp"]}},
             {"key": "smtpUser", "label": "发件账号用户名", "kind": "string", "required": True, "showWhen": {"provider": ["smtp"]}},
@@ -751,6 +755,23 @@ class NodeManagerStore:
         self._custom_node_bindings: dict[str, tuple[str, bool, str, str | None]] = {}
         self._custom_probes: dict[str, tuple[Any, Any]] = {}
         self._runtime_status_provider: Callable[[], dict[str, Any]] | None = None
+        self._migrate_notification_webhooks()
+
+    def _migrate_notification_webhooks(self) -> None:
+        changed = False
+        for profile in self._raw_profiles("net.notify"):
+            values = profile.get("values") or {}
+            if "webhookUrl" not in values:
+                continue
+            url = str(values.pop("webhookUrl") or "")
+            encrypted = profile.setdefault("encryptedSecrets", {})
+            if url and not encrypted.get("webhookUrl"):
+                encrypted["webhookUrl"] = self._protect_secret(url)
+            if url and profile.get("lastTestError"):
+                profile["lastTestError"] = profile["lastTestError"].replace(url, "[Webhook URL]")
+            changed = True
+        if changed:
+            self._save_state()
 
     def set_runtime_status_provider(self, provider: Callable[[], dict[str, Any]] | None) -> None:
         self._runtime_status_provider = provider
@@ -1538,6 +1559,32 @@ class NodeManagerStore:
     # Connectivity Testing
     # ------------------------------------------------------------------
 
+    def prepare_profile_test_values(
+        self,
+        target_id: str,
+        raw_values: dict[str, Any],
+        *,
+        profile_id: str | None = None,
+        clear_secrets: list[str] | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        schema = self.get_config_schema(target_id)
+        if schema is None:
+            raise ValueError(f"未知配置目标：{target_id}")
+        merged = deepcopy(raw_values or {})
+        existing = next((p for p in self._raw_profiles(target_id) if profile_id and p["id"] == profile_id), None)
+        secret_keys = self.secret_field_keys(target_id)
+        if existing:
+            stored = self._decrypt_profile_values(target_id, existing)
+            for k, v in stored.items():
+                if k not in merged or (k in secret_keys and not str(merged.get(k) or "").strip()):
+                    merged[k] = v
+        for field in schema.get("fields", []):
+            if field["key"] not in merged and "default" in field:
+                merged[field["key"]] = deepcopy(field["default"])
+        for key in secret_keys.intersection(clear_secrets or []):
+            merged.pop(key, None)
+        return merged, existing["id"] if existing else None
+
     async def test_profile(
         self,
         target_id: str,
@@ -1546,25 +1593,12 @@ class NodeManagerStore:
         profile_id: str | None = None,
         persist_status: bool = True,
     ) -> dict[str, Any]:
-        schema = self.get_config_schema(target_id)
-        if schema is None:
-            raise ValueError(f"未知配置目标：{target_id}")
-        merged = deepcopy(raw_values or {})
-        existing = next((p for p in self._raw_profiles(target_id) if profile_id and p["id"] == profile_id), None)
-        if existing:
-            stored = self._decrypt_profile_values(target_id, existing)
-            for k, v in stored.items():
-                if k not in merged or (k in self.secret_field_keys(target_id) and not str(merged.get(k) or "").strip()):
-                    merged[k] = v
-        for field in schema.get("fields", []):
-            if field["key"] not in merged and "default" in field:
-                merged[field["key"]] = deepcopy(field["default"])
-
+        merged, existing_id = self.prepare_profile_test_values(target_id, raw_values, profile_id=profile_id)
         missing = self.validate_profile_values(target_id, merged)
         if missing:
             res = {"ok": False, "status": "error", "error": f"缺少必填项：{', '.join(missing)}", "latencyMs": 0.0}
-            if existing and persist_status:
-                self._record_test_outcome(target_id, existing["id"], res)
+            if existing_id and persist_status:
+                self._record_test_outcome(target_id, existing_id, res)
             return res
 
         t0 = time.perf_counter()
@@ -1575,10 +1609,15 @@ class NodeManagerStore:
             res = {"ok": True, "status": "ok", "detail": detail, "error": None, "latencyMs": latency_ms}
         except Exception as exc:
             latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-            res = {"ok": False, "status": "error", "detail": "", "error": str(exc), "latencyMs": latency_ms}
+            error = str(exc)
+            if target_id == "net.notify":
+                for key in self.secret_field_keys(target_id):
+                    if merged.get(key):
+                        error = error.replace(str(merged[key]), "[已隐藏]")
+            res = {"ok": False, "status": "error", "detail": "", "error": error, "latencyMs": latency_ms}
 
-        if existing and persist_status:
-            self._record_test_outcome(target_id, existing["id"], res)
+        if existing_id and persist_status:
+            self._record_test_outcome(target_id, existing_id, res)
         return res
 
     def _record_test_outcome(self, target_id: str, profile_id: str, res: dict[str, Any]) -> None:
@@ -1693,6 +1732,12 @@ class NodeManagerStore:
 
         if target_id == "net.notify":
             provider = str(values.get("provider") or "feishu")
+            if provider == "tuitui":
+                from geefox_actuator.engine.nodes.network_nodes import TUITUI_SEND_URL
+
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    await client.head(TUITUI_SEND_URL)
+                return "推推服务可达。可在计划任务的通知配置中发送测试通知，验证凭据和群聊 ID。"
             if provider == "smtp":
                 import smtplib  # noqa: PLC0415
 

@@ -22,6 +22,7 @@ export interface InitialBootstrapPayload {
   taskTotal?: number;
   taskMaxParallel?: number;
   taskCaptureStepScreenshots?: boolean;
+  skipAgentRunData?: boolean;
   schedulerSettings?: DesktopSchedulerSettings;
   missedSchedules?: MissedScheduleAlert[];
   pendingCheckpoints?: PendingTaskCheckpoint[];

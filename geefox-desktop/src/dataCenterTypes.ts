@@ -2,6 +2,7 @@ import { t } from "@/i18n";
 
 export type OutputTargetKind = "kafka" | "rabbitmq" | "redis_stream" | "webhook";
 export type StorageEngine = "sqlite" | "mysql" | "postgresql";
+export type DataSourceGroup = "manual" | "schedule" | "agent";
 
 export interface OutputTargetProfile {
   id: string;
@@ -43,7 +44,8 @@ export interface EmittedRecord {
   ruleId: string;
   ruleName: string;
   scheduleId?: string | null;
-  triggerSource: "manual" | "schedule" | "studio" | string;
+  triggerSource: "manual" | "schedule" | "studio" | "agent" | string;
+  sourceGroup: DataSourceGroup;
   nodeId: string;
   datasetName: string;
   recordIndex: number;
