@@ -2,8 +2,8 @@ import { parseWorkflow } from "@/engine/workflowDrafts";
 
 export const TEMPLATE_REPOSITORY = "https://github.com/kolehank/dscrawler-templates";
 
-// 模板社区总开关：白标默认隐藏入口，社区基础设施就绪（kolehank/dscrawler-templates + OAuth）后置为 true。
-export const TEMPLATE_COMMUNITY_ENABLED = false;
+// 模板社区总开关：社区基础设施就绪（kolehank/dscrawler-templates + OAuth）后置为 true。
+export const TEMPLATE_COMMUNITY_ENABLED = true;
 const REPOSITORY_API = "https://api.github.com/repos/kolehank/dscrawler-templates";
 const RAW_REPOSITORY = "https://raw.githubusercontent.com/kolehank/dscrawler-templates";
 const PAGES_INDEX = "https://kolehank.github.io/dscrawler-templates/index.json";
