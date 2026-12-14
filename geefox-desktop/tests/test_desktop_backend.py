@@ -872,15 +872,24 @@ def test_initial_default_runtime_priority(tmp_path: Path, monkeypatch) -> None:
     # Verify cloakbrowser subdirectories skip staging dirs and prefer newer versions
     monkeypatch.undo()
     cache = tmp_path / "cloak_cache"
+    # Mirror the extracted CloakBrowser binary name for this platform (chrome.exe / chrome / Chromium.app).
+    if sys.platform == "darwin":
+        exe_rel = Path("Chromium.app/Contents/MacOS/Chromium")
+    else:
+        exe_rel = Path("chrome.exe" if sys.platform == "win32" else "chrome")
     (cache / "chromium-146.0.7680.177.5").mkdir(parents=True)
-    older = cache / "chromium-146.0.7680.177.5" / "chrome.exe"
+    older = cache / "chromium-146.0.7680.177.5" / exe_rel
+    older.parent.mkdir(parents=True)
     older.touch()
     (cache / "chromium-146.0.7680.177.10").mkdir(parents=True)
-    newer = cache / "chromium-146.0.7680.177.10" / "chrome.exe"
+    newer = cache / "chromium-146.0.7680.177.10" / exe_rel
+    newer.parent.mkdir(parents=True)
     newer.touch()
     partial = cache / "chromium-999.0.0.0.partial-abc"
     partial.mkdir(parents=True)
-    (partial / "chrome.exe").touch()
+    part_exe = partial / exe_rel
+    part_exe.parent.mkdir(parents=True)
+    part_exe.touch()
     monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache))
     detected = runtime_providers.detect_executable_path("cloakbrowser")
     assert detected == str(newer)

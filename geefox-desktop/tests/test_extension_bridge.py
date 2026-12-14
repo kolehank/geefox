@@ -430,7 +430,7 @@ def test_agent_adaptation_for_extension_bridge(tmp_path: Path) -> None:
         with patch("geefox_agent.agent.httpx.AsyncClient") as mock_http:
             resp = AsyncMock()
             resp.is_success = True
-            resp.json = lambda: {"status": "ok", "service": "geefox-desktop"}
+            resp.json = lambda: {"status": "ok", "service": "dscrawler-desktop"}
             inst = AsyncMock()
             inst.__aenter__ = AsyncMock(return_value=inst)
             inst.__aexit__ = AsyncMock(return_value=False)
@@ -449,6 +449,7 @@ def test_clean_user_browser_env_strips_electron_crashpad_and_geefox(monkeypatch:
     monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
     monkeypatch.setenv("electron_custom", "val")
     monkeypatch.setenv("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "abc")
+    monkeypatch.setenv("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "abc")
     monkeypatch.setenv("PYTHONPATH", "C:\\custom\\py")
     monkeypatch.setenv("UV_CACHE_DIR", "C:\\uv")
     monkeypatch.setenv("GF_KEEP_TEST_VAR", "keep-me")
@@ -458,6 +459,7 @@ def test_clean_user_browser_env_strips_electron_crashpad_and_geefox(monkeypatch:
     assert "ELECTRON_RUN_AS_NODE" not in cleaned
     assert "electron_custom" not in cleaned
     assert "GEEFOX_DESKTOP_SHUTDOWN_TOKEN" not in cleaned
+    assert "DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN" not in cleaned
     assert "PYTHONPATH" not in cleaned
     assert "UV_CACHE_DIR" not in cleaned
     assert cleaned.get("GF_KEEP_TEST_VAR") == "keep-me"

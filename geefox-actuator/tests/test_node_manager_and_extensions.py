@@ -6,6 +6,7 @@ import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -780,6 +781,10 @@ async def test_io_file_io_database_and_system_shell(tmp_path: Path):
         values={"driver": "sqlite", "sqlitePath": str(tmp_path / "store.db")},
     )
     py_exe = Path(sys.executable).name
+    # Running `python -m pytest` outside an activated venv leaves the interpreter dir off PATH.
+    interp_dir = str(Path(sys.executable).parent)
+    if interp_dir not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = interp_dir + os.pathsep + os.environ.get("PATH", "")
     nm.save_profile(
         "system.shell",
         "sh_prof",

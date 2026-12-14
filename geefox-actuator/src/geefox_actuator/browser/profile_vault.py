@@ -150,14 +150,14 @@ class CloakProfileVault:
         raw = str(name_or_slug or "").strip()
         if not raw or not self.vault_dir.is_dir():
             return None
-        if not raw.startswith(".") and "/" not in raw and "\\" not in raw and ".." not in raw:
-            direct = (self.vault_dir / raw).resolve()
-            if direct.parent == self.vault_dir and direct.is_dir():
-                return direct
         candidate_slug = normalize_profile_slug(raw)
         slug_dir = self.vault_dir / candidate_slug
         if slug_dir.is_dir():
             return slug_dir.resolve()
+        if not raw.startswith(".") and "/" not in raw and "\\" not in raw and ".." not in raw:
+            direct = (self.vault_dir / raw).resolve()
+            if direct.parent == self.vault_dir and direct.is_dir():
+                return direct
         for child in self.vault_dir.iterdir():
             if not child.is_dir() or child.name.startswith("."):
                 continue
