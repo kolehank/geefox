@@ -981,9 +981,17 @@ class NodeManagerStore:
         if self.key_file.exists():
             raw = self.key_file.read_bytes()
             if len(raw) >= 32:
+                try:
+                    os.chmod(self.key_file, 0o600)
+                except OSError:
+                    pass
                 return raw[:32]
         key = secrets.token_bytes(32)
         self.key_file.write_bytes(key)
+        try:
+            os.chmod(self.key_file, 0o600)
+        except OSError:
+            pass
         return key
 
     def _protect_secret(self, plaintext: str) -> str:
@@ -1044,6 +1052,10 @@ class NodeManagerStore:
             tmp = Path(tf.name)
             tf.write(payload)
         try:
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
             os.replace(tmp, self.state_file)
         finally:
             tmp.unlink(missing_ok=True)

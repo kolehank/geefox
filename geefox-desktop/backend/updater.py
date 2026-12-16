@@ -175,7 +175,7 @@ class DesktopUpdaterService:
         self._state: dict[str, Any] = {
             "status": "idle",
             "source": None,
-            "currentVersion": "0.0.7",
+            "currentVersion": "0.0.8",
             "targetKey": "",
             "networkMode": "system",
             "latest": None,
@@ -295,6 +295,9 @@ class DesktopUpdaterService:
         file_name = str(entry.get("file") or Path(urlparse(url).path).name).strip()
         if not url or not file_name:
             raise ValueError(f"安装包下载地址配置不完整 ({target_key})。")
+        manifest_sha = str(entry.get("sha256") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha):
+            raise ValueError(f"更新清单缺少有效的安装包 SHA-256 校验值 ({target_key})，已拒绝更新。")
         return {
             "version": version,
             "tag": tag,
@@ -306,7 +309,7 @@ class DesktopUpdaterService:
                 "file": file_name,
                 "url": url,
                 "size": int(entry.get("size") or 0),
-                "sha256": str(entry.get("sha256") or "").lower() or None,
+                "sha256": manifest_sha,
             },
         }
 
@@ -401,8 +404,10 @@ class DesktopUpdaterService:
 
             dest = await asyncio.to_thread(self._safe_installer_dest, remote_ver, release_info["asset"]["file"])
             expected_sha = release_info["asset"].get("sha256")
+            if not expected_sha:
+                raise ValueError("更新清单缺少安装包 SHA-256 校验值，已拒绝更新。")
             if await asyncio.to_thread(dest.is_file):
-                matches = expected_sha is None or (await asyncio.to_thread(_sha256_file, dest)) == expected_sha
+                matches = (await asyncio.to_thread(_sha256_file, dest)) == expected_sha
                 if matches:
                     size = (await asyncio.to_thread(dest.stat)).st_size
                     self._state.update(
@@ -441,6 +446,9 @@ class DesktopUpdaterService:
                 return self.snapshot()
             asset = latest["asset"]
             url = str(asset.get("url") or "")
+            expected_sha = str(asset.get("sha256") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                raise ValueError("更新清单缺少安装包 SHA-256 校验值，已拒绝下载。")
             override = (os.environ.get("DSCRAWLER_UPDATE_MANIFEST_URL") or "").strip() or None
             if not is_allowed_download_url(url, override):
                 raise ValueError("拦截到非官方受信任域名，已拒绝下载安装包。")
@@ -470,8 +478,10 @@ class DesktopUpdaterService:
     async def _download_worker(self, latest: dict[str, Any], dest: Path, network_mode: str) -> None:
         asset = latest["asset"]
         url = str(asset["url"])
-        expected_sha = asset.get("sha256")
+        expected_sha = str(asset.get("sha256") or "").strip().lower()
         expected_size = int(asset.get("size") or 0)
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            raise ValueError("安装包缺少 SHA-256 校验值，已拒绝下载。")
         part_path = Path(f"{dest}.part")
 
         try:
@@ -541,11 +551,10 @@ class DesktopUpdaterService:
                         self._state["speedBytesPerSec"] = 0
                         self._state["percent"] = 100
 
-                    if expected_sha:
-                        actual_sha = await self._download_file_op(_sha256_file, part_path)
-                        if actual_sha != expected_sha:
-                            await self._download_file_op(part_path.unlink, missing_ok=True)
-                            raise ValueError("Checksum mismatch: 安装包 SHA-256 校验未通过，已自动删除损坏文件。")
+                    actual_sha = await self._download_file_op(_sha256_file, part_path)
+                    if actual_sha != expected_sha:
+                        await self._download_file_op(part_path.unlink, missing_ok=True)
+                        raise ValueError("Checksum mismatch: 安装包 SHA-256 校验未通过，已自动删除损坏文件。")
 
                     await self._download_file_op(part_path.replace, dest)
                     final_size = downloaded

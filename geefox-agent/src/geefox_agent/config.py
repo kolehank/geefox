@@ -97,6 +97,10 @@ def update_llm_settings(patch: dict[str, object], persist: bool = True) -> LLMSe
                 json.dumps(updated.model_dump(), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            try:
+                os.chmod(_SETTINGS_FILE, 0o600)
+            except OSError:
+                pass
         except Exception:
             pass
     return updated

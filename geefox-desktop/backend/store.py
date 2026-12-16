@@ -26,6 +26,7 @@ from backend.db_adapter import (
     save_storage_config,
 )
 from backend.extension_bridge import normalize_extension_config
+from backend.safe_errors import mask_url_credentials, redact_data
 from backend.runtime_providers import (
     DesktopBrowserPool, browser_executable_file, create_provider_from_profile, discover_local_browsers,
     probe_browser_profile, runtime_connection_mode,
@@ -1070,7 +1071,14 @@ class DesktopStore:
             udd = str(patch.get("userDataDir", cur["user_data_dir"]))
             iso = str(patch.get("tabIsolation", cur["tab_isolation"]))
             headless = 0 if cur["kind"] == "extension-bridge" else int(bool(patch.get("headless", bool(cur["headless"]))))
-            proxy = str(patch.get("proxyUrl", cur["proxy_url"]))
+            incoming_proxy = str(patch.get("proxyUrl", cur["proxy_url"]) or "")
+            # The API returns a masked proxy URL; resubmitting it unchanged must
+            # keep the stored credentials instead of overwriting them with "***".
+            proxy = (
+                str(cur["proxy_url"])
+                if incoming_proxy and incoming_proxy == mask_url_credentials(cur["proxy_url"])
+                else incoming_proxy
+            )
 
             raw_cur_fp = cur["fingerprint_config_json"] if "fingerprint_config_json" in cur.keys() else "{}"
             try:
@@ -1217,7 +1225,8 @@ class DesktopStore:
             "userDataDir": row["user_data_dir"],
             "tabIsolation": row["tab_isolation"],
             "headless": False if kind == "extension-bridge" else bool(row["headless"]),
-            "proxyUrl": row["proxy_url"],
+            "proxyUrl": mask_url_credentials(row["proxy_url"]),
+            "hasProxyCredentials": bool(row["proxy_url"]) and mask_url_credentials(row["proxy_url"]) != row["proxy_url"],
             "fingerprintConfig": fingerprint_config,
             "extensionConfig": extension_config,
             "persistentSeed": persistent_seed,
@@ -3188,7 +3197,7 @@ class DesktopStore:
         with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 f"UPDATE {t_px} SET last_test_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(test_result, ensure_ascii=False), utc_now_iso(), proxy_id),
+                (json.dumps(redact_data(test_result), ensure_ascii=False), utc_now_iso(), proxy_id),
             )
             if cur.rowcount == 0:
                 raise KeyError(f"Proxy '{proxy_id}' not found.")

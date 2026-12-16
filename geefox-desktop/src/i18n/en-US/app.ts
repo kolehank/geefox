@@ -317,6 +317,8 @@ export const DESKTOP_APP_EN_US: Record<string, string> = {
   "删除": "Delete",
   "删除「{name}」的本次执行记录？对应的执行轨迹和采集数据集也会移除。": "Delete this execution record for \"{name}\"? Its execution traces and collected datasets will also be removed.",
   "删除流程": "Delete Workflow",
+  "将删除「{name}」及其本地草稿，此操作不可撤销。": "This will delete \"{name}\" and its local draft. This cannot be undone.",
+  "已取消删除。": "Deletion cancelled.",
   "确认删除「{name}」？关联的 {count} 个计划任务也将一并删除；已提交的任务和历史记录会保留。": "Delete \"{name}\"? {count} linked schedule(s) will also be deleted; submitted tasks and history will be preserved.",
   "确认删除「{name}」？已提交的任务和历史记录会保留。": "Delete \"{name}\"? Submitted tasks and history will be preserved.",
   "删除计划任务": "Delete Schedule",

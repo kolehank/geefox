@@ -9,6 +9,8 @@ declare global {
       isElectron?: boolean;
       platform?: string;
       getBackendPort?: () => number;
+      getBackendToken?: () => string;
+      confirmAction?: (payload: { title?: string; message?: string; confirmLabel?: string; cancelLabel?: string }) => Promise<boolean>;
       getSystemLocale?: () => string;
       setCloseBehavior?: (behavior: "minimize" | "quit") => void;
       setGpuAcceleration?: (enabled: boolean) => void;

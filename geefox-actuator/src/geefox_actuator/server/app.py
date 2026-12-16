@@ -32,6 +32,7 @@ from geefox_actuator.engine.scope import ExecutionScope, StateStore
 from geefox_actuator.engine.step_context import StepHistory, picker_navigation
 from geefox_actuator.models.events import ActuatorEvent, utc_now_iso
 from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
+from geefox_actuator.server.security import ACTUATOR_TOKEN_ENV, LocalServiceGuard, allowed_origins
 from geefox_actuator.node_manager import NodeManagerStore
 from geefox_actuator.node_packages import (
     InstalledCustomNode,
@@ -354,10 +355,19 @@ def create_actuator_app(
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=sorted(allowed_origins()),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    # Cross-site pages must never reach the local execution engine, even when
+    # no API token is configured (standalone CLI / dev mode).
+    app.add_middleware(
+        LocalServiceGuard,
+        token_env=(ACTUATOR_TOKEN_ENV,),
+        exempt_paths=("/health",),
+        exempt_prefixes=("/desktop/extension/wake", "/desktop/ws/extension"),
+        service_name="actuator",
     )
 
     @app.get("/health")
@@ -1349,7 +1359,7 @@ def create_actuator_app(
         if req.failIfBusy and req.sessionId:
             if existing := hub.get_active_run_for_session(req.sessionId):
                 raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=256)
 
         async def _on_evt(evt: ActuatorEvent) -> None:
             payload = evt.model_dump()
@@ -1359,6 +1369,8 @@ def create_actuator_app(
             try:
                 res = await execute_workflow(req, on_event=_on_evt)
                 await queue.put({"event": "result", "data": json.dumps(res, ensure_ascii=False, default=str)})
+            except asyncio.CancelledError:
+                raise
             except HTTPException as exc:
                 detail = exc.detail
                 msg = detail.get("message") if isinstance(detail, dict) else str(detail or exc)
@@ -1366,16 +1378,34 @@ def create_actuator_app(
             except Exception as exc:
                 await queue.put({"event": "error", "data": json.dumps({"error": str(exc)}, ensure_ascii=False)})
             finally:
-                await queue.put(None)
+                # Drop the oldest buffered events if the consumer is gone, then
+                # always leave a sentinel so an active reader can terminate.
+                while True:
+                    try:
+                        queue.put_nowait(None)
+                        break
+                    except asyncio.QueueFull:
+                        try:
+                            queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
 
-        asyncio.create_task(_bg_run())
+        bg_task = asyncio.create_task(_bg_run())
 
         async def _gen():
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield item
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield item
+            finally:
+                # Client disconnect / cancellation must not leave the workflow
+                # running with nobody reading its events.
+                if not bg_task.done():
+                    bg_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await bg_task
 
         return EventSourceResponse(_gen(), ping=5)
 

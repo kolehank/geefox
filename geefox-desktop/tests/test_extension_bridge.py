@@ -236,12 +236,18 @@ def test_extension_ws_auth_origin_and_http_routes(tmp_path: Path) -> None:
         assert status0["extensionDirExists"] is True
         assert "chrome" in status0["userProfiles"] and "edge" in status0["userProfiles"]
 
-        wake_resp = client.get("/desktop/extension/wake", params={"token": "wake_abc", "runtimeId": "rt_extension_bridge"})
+        # An unknown/forged wake token must not reveal the permanent pairing token.
+        forged_resp = client.get("/desktop/extension/wake", params={"token": "not-a-real-wake-token"})
+        assert forged_resp.status_code == 200
+        assert token not in html.unescape(forged_resp.text)
+
+        wake_token = app.state.extension_hub.issue_wake_token()
+        wake_resp = client.get("/desktop/extension/wake", params={"token": wake_token, "runtimeId": "rt_extension_bridge"})
         assert wake_resp.status_code == 200
         assert 'name="geefox-extension-wake"' in wake_resp.text
         unescaped_wake = html.unescape(wake_resp.text)
         assert token in unescaped_wake
-        assert '"wakeToken": "wake_abc"' in unescaped_wake
+        assert f'"wakeToken": "{wake_token}"' in unescaped_wake
 
         # Invalid token rejected
         with pytest.raises(WebSocketDisconnect) as exc_bad_tok:
@@ -291,6 +297,31 @@ def test_extension_ws_auth_origin_and_http_routes(tmp_path: Path) -> None:
             health2 = client.get("/desktop/health").json()
             assert health2["activeRuntime"]["kind"] == "extension-bridge"
             assert health2["activeRuntime"]["extensionConnected"] is True
+
+
+def test_extension_bridge_accepts_pair_token_as_websocket_subprotocol(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist-web"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    app = create_desktop_app(data_dir=tmp_path, dist_dir=dist_dir, listen_port=18768)
+    with TestClient(app) as client:
+        token = app.state.desktop_store.get_or_create_extension_pair_token()
+        with client.websocket_connect(
+            "/desktop/ws/extension",
+            subprotocols=["dscrawler-pair", f"pair.{token}"],
+            headers={"origin": "chrome-extension://testext"},
+        ) as ws:
+            ws.send_text(json.dumps({
+                "type": "hello",
+                "browserName": "chrome",
+                "product": "Chrome/137.0.0.0",
+                "instanceId": "subproto:chrome",
+                "extensionVersion": "1.0.0",
+                "runtimeId": "rt_extension_bridge",
+            }))
+            ws.send_text(json.dumps({"type": "ping", "ts": 7}))
+            pong = json.loads(ws.receive_text())
+            assert pong["type"] == "pong" and pong["ts"] == 7
+            assert client.get("/desktop/extension/status").json()["connected"] is True
 
 
 def test_virtual_cdp_playwright_handshake_and_session_guards(tmp_path: Path) -> None:

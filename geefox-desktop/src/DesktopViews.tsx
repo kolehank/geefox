@@ -129,6 +129,7 @@ export interface DesktopRuntimeProfile {
   tabIsolation: string;
   headless: boolean;
   proxyUrl: string;
+  hasProxyCredentials?: boolean;
   fingerprintConfig?: CloakFingerprintConfig | null;
   extensionConfig?: ExtensionRuntimeConfig | null;
   persistentSeed?: number | null;

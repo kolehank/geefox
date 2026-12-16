@@ -18,6 +18,7 @@ from openai import (
 )
 
 from datetime import datetime
+from urllib.parse import urlsplit
 from geefox_actuator.models.events import utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import load_node_specs
@@ -520,6 +521,65 @@ def build_agent_system_prompt(
 """
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LLM_OVERRIDE_FIELDS = frozenset(
+    {"baseUrl", "apiKey", "model", "temperature", "supportsVision", "actuatorUrl"}
+)
+
+
+def _normalized_base_url(value: object) -> str:
+    return str(value or "").strip().rstrip("/")
+
+
+def validate_llm_override(settings: LLMSettings, override: dict[str, Any] | None) -> dict[str, Any]:
+    """Only allow safe per-request model overrides.
+
+    A request may switch ``baseUrl`` only when it also supplies its own API key;
+    otherwise the stored key would be sent to an address chosen by the caller.
+    Actuator overrides are restricted to the local loopback.
+    """
+    if not override:
+        return {}
+    if not isinstance(override, dict):
+        raise ValueError("模型覆盖参数必须是对象。")
+    cleaned: dict[str, Any] = {
+        key: value
+        for key, value in override.items()
+        if key in _LLM_OVERRIDE_FIELDS and value is not None
+    }
+    base_url = cleaned.get("baseUrl")
+    if base_url is not None:
+        text = str(base_url).strip()
+        parsed = urlsplit(text)
+        if (
+            not text
+            or parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.fragment
+        ):
+            raise ValueError("模型服务地址必须是有效的 http(s) 地址。")
+        cleaned["baseUrl"] = text
+    api_key = str(cleaned.get("apiKey") or "").strip()
+    if "apiKey" in cleaned and not api_key:
+        cleaned.pop("apiKey")
+    if (
+        base_url is not None
+        and _normalized_base_url(base_url) != _normalized_base_url(settings.baseUrl)
+        and not api_key
+    ):
+        raise ValueError("切换模型服务地址时必须同时提供该服务自己的 API Key。")
+    actuator_url = cleaned.get("actuatorUrl")
+    if actuator_url is not None:
+        text = str(actuator_url).strip()
+        parsed = urlsplit(text)
+        host = (parsed.hostname or "").strip("[]").lower()
+        if parsed.scheme not in ("http", "https") or host not in _LOOPBACK_HOSTS:
+            raise ValueError("Actuator 地址必须是本机回环地址。")
+        cleaned["actuatorUrl"] = text.rstrip("/")
+    return cleaned
+
+
 class GeeFoxRuleAgent:
     """Streams recon findings, progressive GraphPatch ops, and dry-run verification events."""
 
@@ -542,9 +602,7 @@ class GeeFoxRuleAgent:
     ) -> AsyncIterator[dict[str, Any]]:
         cfg_dict = self.settings.model_dump()
         if llm_override:
-            for k, v in llm_override.items():
-                if v not in (None, ""):
-                    cfg_dict[k] = v
+            cfg_dict.update(validate_llm_override(self.settings, llm_override))
         active_cfg = LLMSettings.model_validate(cfg_dict)
 
         if not active_cfg.apiKey.strip():

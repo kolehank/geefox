@@ -6,6 +6,7 @@ const authRowEl = document.getElementById("gf-auth-row");
 const authTitleEl = document.getElementById("gf-auth-title");
 const btnAuth = document.getElementById("btn-auth");
 const btnAction = document.getElementById("btn-action");
+const btnForget = document.getElementById("btn-forget");
 
 let currentState = null;
 
@@ -55,6 +56,8 @@ function render(state) {
       : msg("statusUnpaired", undefined, "未配对");
     pillEl.setAttribute("data-state", "offline");
   }
+
+  if (btnForget) btnForget.hidden = !state.paired;
 
   if (state.connected) {
     channelEl.textContent = `127.0.0.1:${state.port}`;
@@ -107,6 +110,14 @@ btnAuth.addEventListener("click", () => {
     refresh();
   });
 });
+
+if (btnForget) {
+  btnForget.addEventListener("click", () => {
+    chrome.runtime.sendMessage({ type: "popup.forget_pairing" }, () => {
+      refresh();
+    });
+  });
+}
 
 btnAction.addEventListener("click", () => {
   if (currentState?.managedTabCount > 0) {

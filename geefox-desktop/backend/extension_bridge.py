@@ -899,6 +899,12 @@ class ExtensionBridgeHub:
         self._prune_wake_tokens()
         return self._wake_tokens.pop(token, None) is not None
 
+    def has_wake_token(self, token: str) -> bool:
+        if not token:
+            return False
+        self._prune_wake_tokens()
+        return token in self._wake_tokens
+
     def pick_client(self, target_browser: str = "auto") -> ExtensionClient | None:
         target = str(target_browser or "auto").strip().lower()
         active = [c for c in self._clients.values() if c.is_connected]
@@ -948,6 +954,14 @@ class ExtensionBridgeHub:
             self.set_listen_port(port)
 
         token = str(websocket.query_params.get("token") or "")
+        if not token:
+            # Preferred transport: the pairing token travels as a WebSocket
+            # subprotocol so it never appears in URLs or access logs.
+            for item in str(websocket.headers.get("sec-websocket-protocol") or "").split(","):
+                candidate = item.strip()
+                if candidate.startswith("pair."):
+                    token = candidate[len("pair."):].strip()
+                    break
         if not token or not hmac.compare_digest(token, self.pair_token):
             await websocket.close(code=4401, reason="Invalid pairing token")
             return
@@ -1009,16 +1023,18 @@ class ExtensionBridgeHub:
         port: int,
         runtime_id: str,
         lang: str = "zh-CN",
+        pair_token: str | None = None,
     ) -> str:
-        payload = json.dumps(
-            {
-                "port": port,
-                "pairToken": self.pair_token,
-                "wakeToken": wake_token,
-                "runtimeId": runtime_id,
-            },
-            ensure_ascii=False,
-        )
+        payload_fields: dict[str, Any] = {
+            "port": port,
+            "wakeToken": wake_token,
+            "runtimeId": runtime_id,
+        }
+        # Only reveal the permanent pairing token to a page opened with a
+        # valid, short-lived wake token issued by this hub.
+        if pair_token:
+            payload_fields["pairToken"] = pair_token
+        payload = json.dumps(payload_fields, ensure_ascii=False)
         escaped_payload = html.escape(payload, quote=True)
         resolved_lang = _resolve_wake_lang(lang)
         ext_dir_escaped = html.escape(str(self.extension_dir)) if self.extension_dir else (

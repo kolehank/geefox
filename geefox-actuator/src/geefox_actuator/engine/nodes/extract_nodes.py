@@ -229,6 +229,76 @@ async def _extract_one_field_from_root(
         return default_val
 
 
+_BULK_SOURCES = {"innerText", "textContent", "innerHTML", "outerHTML", "attribute", "resolvedUrl", "inputValue"}
+
+
+def _bulk_field_spec(field_spec: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a JS-friendly spec for common CSS fields, or None to use the per-card path."""
+    if str(field_spec.get("strategy") or "css") != "css":
+        return None
+    if field_spec.get("frameChain"):
+        return None
+    source = str(field_spec.get("source") or "innerText")
+    if source not in _BULK_SOURCES:
+        return None
+    selector = str(field_spec.get("selector") or "").strip()
+    is_self = selector in ("", ":scope", "self")
+    if not selector and not is_self:
+        return None
+    return {
+        "selector": selector,
+        "source": source,
+        "attribute": str(field_spec.get("attribute") or ""),
+        "multiple": bool(field_spec.get("multiple", False)),
+        "self": is_self,
+    }
+
+
+_BULK_EXTRACT_JS = """(nodes, spec) => nodes.map((node) => {
+  const read = (el) => {
+    if (!el) return null;
+    switch (spec.source) {
+      case "textContent": return el.textContent;
+      case "innerHTML": return el.innerHTML;
+      case "outerHTML": return el.outerHTML;
+      case "inputValue": return el.value;
+      case "attribute": return el.getAttribute(spec.attribute || "href");
+      case "resolvedUrl": {
+        const raw = el.getAttribute(spec.attribute || "href");
+        if (!raw) return "";
+        try { return new URL(raw, el.baseURI || document.baseURI).href; } catch { return raw; }
+      }
+      default: return el.innerText;
+    }
+  };
+  if (spec.self) {
+    return spec.multiple ? [read(node)] : read(node);
+  }
+  if (spec.multiple) {
+    return Array.from(node.querySelectorAll(spec.selector)).map(read);
+  }
+  return read(node.querySelector(spec.selector));
+})"""
+
+
+async def _extract_list_field_bulk(
+    cards_loc: Locator,
+    field_spec: dict[str, Any],
+    spec: dict[str, Any],
+    base_url: str,
+) -> list[Any]:
+    raw_values = await cards_loc.evaluate_all(_BULK_EXTRACT_JS, spec)
+    default_val = field_spec.get("defaultValue", [] if spec["multiple"] else "")
+    transforms = field_spec.get("transforms") or ["trim"]
+    out: list[Any] = []
+    for raw in raw_values:
+        if raw is None:
+            out.append(default_val)
+        else:
+            out.append(_apply_transforms(raw, transforms, base_url=base_url))
+    return out
+
+
 async def exec_extract_structured(
     node: GFlowNode,
     session: BrowserSession,
@@ -267,15 +337,32 @@ async def exec_extract_structured(
         count_to_read = min(count_to_read, preview_limit)
     skip_empty = bool(resolve_value(cfg.get("skipEmptyRows", True), scope))
 
-    items: list[dict[str, Any]] = []
-    for i in range(count_to_read):
-        card = cards_loc.nth(i)
-        row: dict[str, Any] = {}
-        for f in fields_cfg:
-            fname = str(f.get("name") or "").strip()
-            if not fname:
+    rows: list[dict[str, Any]] = [{} for _ in range(count_to_read)]
+    for f in fields_cfg:
+        fname = str(f.get("name") or "").strip()
+        if not fname:
+            continue
+        if f.get("scope") == "page":
+            # A page-scoped field has the same value for every card.
+            value = await _extract_one_field_from_root(page, f, base_url=base_url)
+            for row in rows:
+                row[fname] = value
+            continue
+        bulk_spec = _bulk_field_spec(f)
+        if bulk_spec is not None and count_to_read:
+            try:
+                values = await _extract_list_field_bulk(cards_loc, f, bulk_spec, base_url)
+            except Exception:
+                values = []
+            if len(values) == count_to_read:
+                for idx, row in enumerate(rows):
+                    row[fname] = values[idx]
                 continue
-            row[fname] = await _extract_one_field_from_root(card, f, base_url=base_url)
+        for idx in range(count_to_read):
+            rows[idx][fname] = await _extract_one_field_from_root(cards_loc.nth(idx), f, base_url=base_url)
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
         if skip_empty and row and all(v in ("", None, []) for v in row.values()):
             continue
         items.append(row)

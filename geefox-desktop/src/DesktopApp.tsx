@@ -1131,6 +1131,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (rule.id === state.manualRunWorkflowId || (state.activeAgentWorkflowIds[rule.id] && rule.id !== originWorkflowId)) {
         return { ok: false, error: t("请等待目标流程编排或运行结束。") };
       }
+      const deleteMessage = t("将删除「{name}」及其本地草稿，此操作不可撤销。", { name: target.name });
+      const confirmed = window.dsCrawlerDesktop?.confirmAction
+        ? await window.dsCrawlerDesktop.confirmAction({
+            title: t("删除流程"),
+            message: deleteMessage,
+            confirmLabel: t("删除"),
+            cancelLabel: t("取消"),
+          })
+        : window.confirm(deleteMessage);
+      if (!confirmed) return { ok: false, error: t("已取消删除。") };
       const deletingActive = rule.id === useWorkflowStore.getState().workflow.id && navTabRef.current === "studio-edit";
       if (!await handleDeleteRule(rule)) {
         return { ok: false, error: t("流程删除失败，请重试。") };

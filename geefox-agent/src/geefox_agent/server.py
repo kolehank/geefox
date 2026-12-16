@@ -17,10 +17,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from geefox_agent.agent import GeeFoxRuleAgent
+from geefox_agent.agent import GeeFoxRuleAgent, validate_llm_override
 from geefox_agent.config import get_llm_settings, update_llm_settings
 from geefox_agent.vision_probe import probe_vision_support
 from geefox_agent.workspace import WorkflowOperations
+from geefox_actuator.server.security import (
+    AGENT_TOKEN_ENV,
+    DESKTOP_TOKEN_ENV,
+    LocalServiceGuard,
+    allowed_origins,
+)
 
 
 class AgentChatRequest(BaseModel):
@@ -66,10 +72,17 @@ def create_agent_app(*, include_model_test: bool = True) -> FastAPI:
     workspace = WorkflowOperations()
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=sorted(allowed_origins()),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        LocalServiceGuard,
+        token_env=(AGENT_TOKEN_ENV, DESKTOP_TOKEN_ENV),
+        exempt_paths=("/health",),
+        exempt_prefixes=("/__desktop__/",),
+        service_name="agent",
     )
 
     @app.get("/health")
@@ -171,6 +184,11 @@ def create_agent_app(*, include_model_test: bool = True) -> FastAPI:
 
     @app.post("/chat/stream")
     async def chat_stream(req: AgentChatRequest) -> EventSourceResponse:
+        if req.llmConfig:
+            try:
+                validate_llm_override(get_llm_settings(), req.llmConfig)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         agent = GeeFoxRuleAgent()
 
         async def _event_gen():

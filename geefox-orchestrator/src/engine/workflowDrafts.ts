@@ -86,7 +86,16 @@ export function parseWorkflow(value: unknown): GFlowWorkflow {
 
 function readDrafts(): Drafts {
   const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(STORAGE_KEY.replace("dscrawler", "geefox"));
-  return raw ? JSON.parse(raw) as Drafts : { entries: [] };
+  if (!raw) return { entries: [] };
+  try {
+    const parsed = JSON.parse(raw) as Drafts;
+    if (!parsed || !Array.isArray(parsed.entries)) return { entries: [] };
+    return parsed;
+  } catch {
+    // Corrupted local storage must not break the whole workbench menu.
+    try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+    return { entries: [] };
+  }
 }
 
 export function listDrafts(): WorkflowDraft[] {

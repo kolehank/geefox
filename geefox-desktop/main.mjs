@@ -36,6 +36,11 @@ const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration
 const launchOnStartupPath = path.join(app.getPath("userData"), "launch-on-startup.txt");
 const launchedHidden = process.argv.includes("--autostart-hidden");
 const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.DSCRAWLER_DESKTOP_DEV === "1");
+// Packaged builds require this per-install token on every sidecar HTTP/WS call.
+// Dev mode (Vite proxy) intentionally leaves the token unset; the origin guard
+// still blocks cross-site pages in that mode.
+const desktopApiToken = process.env.DSCRAWLER_DESKTOP_API_TOKEN?.trim()
+  || (isDev ? "" : randomUUID().replaceAll("-", ""));
 const UI_DEV_URL = process.env.DSCRAWLER_UI_URL || "http://127.0.0.1:5174";
 const iconFileName = process.platform === "win32" ? "icon.ico" : "icon.png";
 const windowIconPath = app.isPackaged
@@ -496,7 +501,10 @@ async function stopSidecarsForDataMigration(expectedSource) {
   if (!(await isDesktopBackendAlive())) throw new Error(mt("backendUnavailable"));
   const port = backendPort;
   const agentPort = readAgentPort();
-  const bootstrap = await fetch(`${localOrigin(port)}/desktop/bootstrap`, { signal: AbortSignal.timeout(4000) });
+  const bootstrap = await fetch(`${localOrigin(port)}/desktop/bootstrap`, {
+    headers: desktopApiToken ? { "x-dscrawler-desktop-token": desktopApiToken } : undefined,
+    signal: AbortSignal.timeout(4000),
+  });
   if (!bootstrap.ok) throw new Error(mt("backendUnavailable"));
   const { dataDir } = await bootstrap.json();
   if (typeof dataDir !== "string" || fs.realpathSync(dataDir) !== fs.realpathSync(expectedSource)) {
@@ -504,7 +512,7 @@ async function stopSidecarsForDataMigration(expectedSource) {
   }
   const backendPid = readBackendBootStage()?.pid;
   const response = await fetch(`${localOrigin(port)}/desktop/shutdown`, {
-    method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken }, signal: AbortSignal.timeout(3000),
+    method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken, ...(desktopApiToken ? { "x-dscrawler-desktop-token": desktopApiToken } : {}) }, signal: AbortSignal.timeout(3000),
   });
   if (!response.ok) throw new Error(mt("stopBackendFailed"));
 
@@ -813,7 +821,7 @@ async function requestQuit(options = {}) {
     await Promise.allSettled([
       isDesktopBackendAlive().then((alive) => alive
         ? fetch(`${localOrigin(backendPort)}/desktop/shutdown`, {
-            method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken },
+            method: "POST", headers: { "X-Dscrawler-Desktop-Shutdown": desktopShutdownToken, ...(desktopApiToken ? { "x-dscrawler-desktop-token": desktopApiToken } : {}) },
             redirect: "error", signal: AbortSignal.timeout(1000),
           }) : null),
       shutdownOwnedAgent(800),
@@ -940,6 +948,7 @@ function startAgentSidecarOnce() {
       {
         cwd: userDataDir,
         env: { ...baseEnv, DSCRAWLER_DESKTOP_AGENT_SHUTDOWN_TOKEN: agentShutdownToken, DSCRAWLER_AGENT_BOOT_STATUS: agentStatusPath,
+          DSCRAWLER_DESKTOP_API_TOKEN: desktopApiToken,
           DSCRAWLER_DESKTOP_OWNER_PID: String(process.pid) },
         stdio: agentLogFd !== null ? ["ignore", agentLogFd, agentLogFd] : "ignore",
         windowsHide: true,
@@ -1045,6 +1054,7 @@ async function startBackendSidecar() {
     {
       cwd: backendParent,
       env: { ...baseEnv, DSCRAWLER_BACKEND_BOOT_STATUS: bootStatusPath, DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken,
+        DSCRAWLER_DESKTOP_API_TOKEN: desktopApiToken,
         DSCRAWLER_DESKTOP_OWNER_PID: String(process.pid) },
       stdio: backendLogFd !== null ? ["ignore", backendLogFd, backendLogFd] : "ignore",
       windowsHide: true,
@@ -1099,6 +1109,7 @@ function buildForwardHeaders(reqHeaders) {
       out[key] = value;
     }
   });
+  if (desktopApiToken) out["x-dscrawler-desktop-token"] = desktopApiToken;
   return out;
 }
 
@@ -1252,7 +1263,10 @@ function registerGeefoxProtocol() {
           const signal = AbortSignal.timeout(2500);
           const port = await verifyAgentPort(signal);
           if (port) {
-            const resp = await fetch(`${localOrigin(port)}/health`, { redirect: "error", signal });
+            const resp = await fetch(`${localOrigin(port)}/health`, {
+              headers: desktopApiToken ? { "x-dscrawler-desktop-token": desktopApiToken } : undefined,
+              redirect: "error", signal,
+            });
             const data = await resp.json();
             if (resp.ok && data.service === "dscrawler-agent" && !agentReadyLogged) {
               agentReadyLogged = true;
@@ -1518,6 +1532,27 @@ function setupWindowIpc() {
   ipcMain.on("dscrawler:backend-port", (event) => {
     event.returnValue = isDesktopMainFrame(event) && backendReady ? backendPort : 0;
   });
+  ipcMain.on("dscrawler:backend-token", (event) => {
+    event.returnValue = isDesktopMainFrame(event) ? desktopApiToken : "";
+  });
+  ipcMain.handle("dscrawler:confirm-dialog", async (event, payload) => {
+    if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) return false;
+    const clean = (value, limit) => (typeof value === "string" ? value.trim().slice(0, limit) : "");
+    const title = clean(payload?.title, 120);
+    const message = clean(payload?.message, 500);
+    const confirmLabel = clean(payload?.confirmLabel, 40) || mt("confirm");
+    const cancelLabel = clean(payload?.cancelLabel, 40) || mt("cancel");
+    const result = dialog.showMessageBoxSync(mainWindow, {
+      type: "warning",
+      buttons: [cancelLabel, confirmLabel],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: title || "DsCrawler",
+      message: message || title || "DsCrawler",
+    });
+    return result === 1;
+  });
   ipcMain.on("dscrawler:system-locale", (event) => {
     event.returnValue = isDesktopMainFrame(event) ? getSystemLanguageTag() : "";
   });
@@ -1732,7 +1767,9 @@ function setupWindowIpc() {
       if (!await isDesktopBackendAlive()) return { error: mt("backendUnavailable") };
       try {
         const response = await fetch(`${localOrigin(backendPort)}/desktop/extension/open-folder`, {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+          method: "POST",
+          headers: desktopApiToken ? { "x-dscrawler-desktop-token": desktopApiToken } : undefined,
+          redirect: "error", signal: AbortSignal.timeout(10000),
         });
         const result = await response.json();
         return response.ok ? result : { error: result.detail || mt("cannotRevealFile") };

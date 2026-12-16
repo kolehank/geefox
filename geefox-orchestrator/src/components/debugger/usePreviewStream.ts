@@ -32,6 +32,7 @@ export function usePreviewStream(sessionId: string, enabled: boolean, mini = fal
     if (!enabled) return;
     let socket: WebSocket | undefined;
     let retry: number;
+    let retryAttempt = 0;
     let disposed = false;
     const reset = () => {
       ready.current = false;
@@ -50,8 +51,15 @@ export function usePreviewStream(sessionId: string, enabled: boolean, mini = fal
       connection.onmessage = async ({ data }) => {
         if (connection !== socket) return;
         if (typeof data === "string") {
-          const { type } = JSON.parse(data);
+          let type: string | undefined;
+          try {
+            type = (JSON.parse(data) as { type?: string })?.type;
+          } catch {
+            // A malformed control frame must not break the preview stream.
+            return;
+          }
           if (type === "ready") {
+            retryAttempt = 0;
             ready.current = true;
             setConnected(true);
           } else if (type === "empty") {
@@ -86,10 +94,12 @@ export function usePreviewStream(sessionId: string, enabled: boolean, mini = fal
         }
       };
       connection.onclose = () => {
-        if (socket !== connection) return;
+        if (socket !== connection || disposed) return;
         socket = undefined;
         reset();
-        retry = window.setTimeout(connect, 1800);
+        const delay = Math.min(8000, 1000 * 2 ** Math.min(retryAttempt, 3));
+        retryAttempt += 1;
+        retry = window.setTimeout(connect, delay);
       };
     };
 

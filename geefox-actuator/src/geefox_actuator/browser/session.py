@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import csv
 import fnmatch
 import hashlib
@@ -42,6 +43,8 @@ from geefox_actuator.browser.proxy import (
 from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.models.events import LocatorTestResult, utc_now_iso
 
+log = logging.getLogger(__name__)
+
 
 _UNSET = object()
 _SENSITIVE_REQ_KEYS = {
@@ -50,6 +53,15 @@ _SENSITIVE_REQ_KEYS = {
     "apikey", "api_key", "sessionid",
 }
 _SAFE_REQ_HEADERS = {"content-type", "accept", "x-requested-with", "referer"}
+# API bodies captured for the debugger are bounded and redacted: the tap is a
+# diagnostic aid, not a full traffic archive.
+_MAX_CAPTURED_RESPONSE_BYTES = 512 * 1024
+_MAX_CAPTURED_TEXT_CHARS = 4_000
+_MAX_INFLIGHT_RESPONSE_TASKS = 16
+_SECRET_TEXT_RE = re.compile(
+    "(?i)((?:^|[&?\\s])(?:token|access_token|refresh_token|secret|api[_-]?key|passwd|pwd|signature)=)[^&\\s\"']*"
+)
+_BEARER_TEXT_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 
 
 def _redact_json_obj(val: Any, depth: int = 5) -> Any:
@@ -85,6 +97,12 @@ def _redact_post_data(raw: str | None) -> str | None:
         text,
     )
     return text[:500]
+
+
+def _redact_captured_text(text: str) -> str:
+    clean = _SECRET_TEXT_RE.sub(lambda m: f"{m.group(1)}[redacted]", str(text or ""))
+    clean = _BEARER_TEXT_RE.sub(lambda m: f"{m.group(1)} [redacted]", clean)
+    return clean[:_MAX_CAPTURED_TEXT_CHARS]
 
 
 def _infer_json_schema(value: Any, depth: int = 3) -> Any:
@@ -339,6 +357,7 @@ class BrowserSession:
         self._parent_preview_session: BrowserSession | None = None
         self.network_taps: dict[str, NetworkTapBuffer] = {}
         self.recent_api_log: deque[dict[str, Any]] = deque(maxlen=60)
+        self._response_tasks: set[asyncio.Task[Any]] = set()
         self._last_main_status: int | None = None
         self._recent_console_errors: deque[str] = deque(maxlen=10)
         self._started = False
@@ -908,19 +927,31 @@ class BrowserSession:
                 if not is_api_candidate and not matching_taps:
                     return
 
+                try:
+                    declared_length = int(resp.headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared_length = 0
+                too_large = declared_length > _MAX_CAPTURED_RESPONSE_BYTES
+
                 parsed_body: Any = None
-                if "json" in content_type:
+                if too_large:
+                    log.debug("skipping oversized response capture (%s bytes): %s", declared_length, url)
+                elif "json" in content_type:
                     try:
-                        parsed_body = await resp.json()
+                        parsed_body = _redact_json_obj(await resp.json())
                     except Exception:
-                        parsed_body = await resp.text()
+                        try:
+                            text_val = await resp.text()
+                        except Exception:
+                            text_val = ""
+                        parsed_body = _redact_captured_text(text_val)
                 elif matching_taps:
                     try:
                         text_val = await resp.text()
                         try:
-                            parsed_body = json.loads(text_val)
+                            parsed_body = _redact_json_obj(json.loads(text_val))
                         except Exception:
-                            parsed_body = text_val
+                            parsed_body = _redact_captured_text(text_val)
                     except Exception:
                         parsed_body = None
 
@@ -950,9 +981,17 @@ class BrowserSession:
                 for tap in matching_taps:
                     tap.push(entry)
             except Exception:
-                pass
+                log.debug("Failed to capture a network response", exc_info=True)
 
-        page.on("response", lambda r: asyncio.create_task(_on_response(r)))
+        def _spawn_response_task(resp: Response) -> None:
+            if len(self._response_tasks) >= _MAX_INFLIGHT_RESPONSE_TASKS:
+                log.debug("Dropping a network response capture (in-flight limit reached)")
+                return
+            task = asyncio.create_task(_on_response(resp))
+            self._response_tasks.add(task)
+            task.add_done_callback(self._response_tasks.discard)
+
+        page.on("response", _spawn_response_task)
 
     async def capture_viewport_base64(self, quality: int = 72) -> str | None:
         try:
@@ -1404,6 +1443,14 @@ class BrowserSession:
                 await self._finish_preview_pointer(None)
 
     async def close(self) -> None:
+        # Stop any in-flight response captures first; they read from a context
+        # that is about to be closed.
+        for task in list(self._response_tasks):
+            if not task.done():
+                task.cancel()
+        if self._response_tasks:
+            await asyncio.gather(*self._response_tasks, return_exceptions=True)
+            self._response_tasks.clear()
         if self.context and self.provider.owns_context(self.context):
             try:
                 await self.context.close()

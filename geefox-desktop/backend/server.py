@@ -69,6 +69,7 @@ from backend.scheduler import (
     normalize_schedule_config,
 )
 from backend.db_adapter import DatabaseAdapter
+from backend.safe_errors import redact_data, redact_sensitive_text
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
 from backend.store import DataSourceGroup, DesktopStore, MAX_TASK_PARALLELISM
 from backend.task_queue import DesktopTaskQueue, TaskExecution, own_task_queue
@@ -94,6 +95,7 @@ from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.node_packages import NodeRegistry, validate_output
 from geefox_actuator.protocol import get_node_spec_map
 from geefox_actuator.server.app import create_actuator_app
+from geefox_actuator.server.security import DESKTOP_TOKEN_ENV, LocalServiceGuard, api_token
 from geefox_actuator.server.sessions import SessionActivity, SessionHub
 
 
@@ -764,7 +766,7 @@ def create_desktop_router(
     ext_hub = extension_hub if extension_hub is not None else ExtensionBridgeHub(store=store)
 
     @router.get("/ready")
-    async def desktop_ready(request: Request) -> dict[str, Any]:
+    def desktop_ready(request: Request) -> dict[str, Any]:
         health: dict[str, Any] = {"status": "ok", "service": "dscrawler-desktop"}
         challenge = request.headers.get("X-Dscrawler-Desktop-Challenge")
         if challenge is not None:
@@ -776,7 +778,7 @@ def create_desktop_router(
 
     @router.get("/health")
     async def desktop_health(request: Request) -> dict[str, Any]:
-        health = await desktop_ready(request)
+        health = desktop_ready(request)
         try:
             active_rt = await asyncio.to_thread(store.get_runtime)
             ext_cfg = active_rt.get("extensionConfig") if isinstance(active_rt.get("extensionConfig"), dict) else {}
@@ -859,22 +861,22 @@ def create_desktop_router(
                 "pendingCheckpoints": task_page["pendingCheckpoints"]}
 
     @router.get("/rules")
-    async def list_rules() -> dict[str, Any]:
+    def list_rules() -> dict[str, Any]:
         return {"rules": store.list_rules()}
 
     @router.get("/rules/{rule_id}")
-    async def get_rule(rule_id: str) -> dict[str, Any]:
+    def get_rule(rule_id: str) -> dict[str, Any]:
         try:
             return store.get_rule(rule_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到指定的流程。") from exc
 
     @router.post("/rules")
-    async def create_or_save_rule(req: RuleSaveRequest) -> dict[str, Any]:
+    def create_or_save_rule(req: RuleSaveRequest) -> dict[str, Any]:
         return save_workflow(req.workflow, req.runtimeId)
 
     @router.put("/rules/{rule_id}")
-    async def update_rule(rule_id: str, req: RuleSaveRequest) -> dict[str, Any]:
+    def update_rule(rule_id: str, req: RuleSaveRequest) -> dict[str, Any]:
         wf = {**req.workflow, "id": rule_id}
         return save_workflow(wf, req.runtimeId)
 
@@ -895,24 +897,24 @@ def create_desktop_router(
             raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
 
     @router.delete("/rules/{rule_id}")
-    async def delete_rule(rule_id: str) -> dict[str, Any]:
+    def delete_rule(rule_id: str) -> dict[str, Any]:
         if not store.delete_rule(rule_id):
             raise HTTPException(status_code=404, detail="找不到要删除的流程。")
         return {"deleted": rule_id}
 
     @router.get("/rules/{rule_id}/agent-threads")
-    async def list_agent_threads(rule_id: str) -> dict[str, Any]:
+    def list_agent_threads(rule_id: str) -> dict[str, Any]:
         return {"threads": store.list_agent_threads(rule_id)}
 
     @router.get("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def get_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
+    def get_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
         record = store.get_agent_thread(rule_id, thread_id)
         if record is None:
             raise HTTPException(status_code=404, detail="找不到该对话记录。")
         return record
 
     @router.put("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def save_agent_thread(rule_id: str, thread_id: str, req: AgentThreadSaveRequest) -> dict[str, Any]:
+    def save_agent_thread(rule_id: str, thread_id: str, req: AgentThreadSaveRequest) -> dict[str, Any]:
         return store.save_agent_thread(
             rule_id,
             thread_id,
@@ -923,7 +925,7 @@ def create_desktop_router(
         )
 
     @router.delete("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def delete_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
+    def delete_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
         deleted = store.delete_agent_thread(rule_id, thread_id)
         return {"deleted": thread_id if deleted else None, "ruleId": rule_id}
 
@@ -954,19 +956,19 @@ def create_desktop_router(
         if not scheduler_patch and all(value is None for value in task_values):
             raise HTTPException(status_code=422, detail="请至少提供一项需要更新的任务设置。")
         if req.maxParallel is not None:
-            store.set_max_parallel_tasks(req.maxParallel)
+            await asyncio.to_thread(store.set_max_parallel_tasks, req.maxParallel)
             queue.kick()
         if req.captureStepScreenshots is not None:
-            store.set_capture_step_screenshots(req.captureStepScreenshots)
+            await asyncio.to_thread(store.set_capture_step_screenshots, req.captureStepScreenshots)
         if scheduler_patch:
             try:
-                store.set_scheduler_settings(scheduler_patch)
+                await asyncio.to_thread(store.set_scheduler_settings, scheduler_patch)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             if scheduler is not None:
                 scheduler.notify()
         if req.skipAgentRunData is not None:
-            store.set_skip_agent_run_data(req.skipAgentRunData)
+            await asyncio.to_thread(store.set_skip_agent_run_data, req.skipAgentRunData)
         return get_task_settings()
 
     @router.get("/tasks/{run_id}")
@@ -981,12 +983,12 @@ def create_desktop_router(
         if not queue.accepting:
             raise HTTPException(status_code=503, detail="任务队列暂时不可用，请稍后重试。")
         try:
-            rule = store.get_rule(req.ruleId)
+            rule = await asyncio.to_thread(store.get_rule, req.ruleId)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到要执行的流程。") from exc
 
         try:
-            runtime = store.get_runtime(req.runtimeId)
+            runtime = await asyncio.to_thread(store.get_runtime, req.runtimeId)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
         if req.headless is not None:
@@ -1002,14 +1004,15 @@ def create_desktop_router(
             provider = create_provider_from_profile(runtime, pool=browsers, data_dir=store.data_dir)
             ensure_cloak_engine(workflow, provider.kind, node_manager=node_manager)
             provider.validate()
-            pm, pid, pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
+            pm, pid, pname = await asyncio.to_thread(_resolve_dispatch_proxy, store, req.proxyMode, req.proxyId)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail="流程结构无效，请在编排器检查后再运行。") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         run_id = f"run_{uuid.uuid4().hex[:16]}"
-        task_record = store.create_task_run(
+        task_record = await asyncio.to_thread(
+            store.create_task_run,
             run_id=run_id, rule_id=rule["id"], rule_name=rule["name"],
             runtime_id=runtime["id"], runtime_name=runtime["name"], workflow_snapshot=workflow_snapshot,
             queued_request={
@@ -1094,7 +1097,7 @@ def create_desktop_router(
         return {"accepted": True}
 
     @router.delete("/tasks/{run_id}")
-    async def delete_task_run(run_id: str) -> dict[str, str]:
+    def delete_task_run(run_id: str) -> dict[str, str]:
         try:
             if not store.delete_task(run_id):
                 raise HTTPException(status_code=409, detail="请先取消排队或中断任务，再删除该记录。")
@@ -1232,7 +1235,7 @@ def create_desktop_router(
         }
 
     @router.post("/schedules/preview")
-    async def preview_schedule(req: SchedulePreviewRequest) -> dict[str, Any]:
+    def preview_schedule(req: SchedulePreviewRequest) -> dict[str, Any]:
         try:
             return compute_preview_runs(req.mode, req.config, timezone_name=req.timezone, count=req.count)
         except ValueError as exc:
@@ -1249,14 +1252,14 @@ def create_desktop_router(
         return data
 
     @router.get("/schedules/{schedule_id}")
-    async def get_schedule(schedule_id: str) -> dict[str, Any]:
+    def get_schedule(schedule_id: str) -> dict[str, Any]:
         try:
             return store.get_schedule(schedule_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
 
     @router.post("/schedules", status_code=201)
-    async def create_schedule(req: ScheduleUpsertRequest) -> dict[str, Any]:
+    def create_schedule(req: ScheduleUpsertRequest) -> dict[str, Any]:
         prepared = _prepare_schedule_payload(req)
         preview_runs = prepared.pop("previewRuns")
         created = store.create_schedule(**prepared)
@@ -1265,7 +1268,7 @@ def create_desktop_router(
         return {**created, "previewRuns": preview_runs}
 
     @router.put("/schedules/{schedule_id}")
-    async def update_schedule(schedule_id: str, req: ScheduleUpsertRequest) -> dict[str, Any]:
+    def update_schedule(schedule_id: str, req: ScheduleUpsertRequest) -> dict[str, Any]:
         prepared = _prepare_schedule_payload(req)
         preview_runs = prepared.pop("previewRuns")
         prepared.pop("created_by", None)
@@ -1278,7 +1281,7 @@ def create_desktop_router(
         return {**updated, "previewRuns": preview_runs}
 
     @router.patch("/schedules/{schedule_id}/enabled")
-    async def set_schedule_enabled(schedule_id: str, req: ScheduleEnabledRequest) -> dict[str, Any]:
+    def set_schedule_enabled(schedule_id: str, req: ScheduleEnabledRequest) -> dict[str, Any]:
         try:
             current = store.get_schedule(schedule_id)
         except KeyError as exc:
@@ -1366,7 +1369,7 @@ def create_desktop_router(
         }
 
     @router.post("/schedules/missed/dismiss")
-    async def dismiss_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
+    def dismiss_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
         dismissed = store.dismiss_missed_alerts(req.scheduleIds)
         return {
             "dismissed": dismissed,
@@ -1374,7 +1377,7 @@ def create_desktop_router(
         }
 
     @router.delete("/schedules/{schedule_id}")
-    async def delete_schedule(schedule_id: str) -> dict[str, str]:
+    def delete_schedule(schedule_id: str) -> dict[str, str]:
         if not store.delete_schedule(schedule_id):
             raise HTTPException(status_code=404, detail="找不到要删除的计划任务。")
         if scheduler is not None:
@@ -1387,7 +1390,7 @@ def create_desktop_router(
         return {"runtimes": store.list_runtimes()}
 
     @router.put("/runtimes/{runtime_id}")
-    async def update_runtime(runtime_id: str, req: RuntimeUpdateRequest) -> dict[str, Any]:
+    def update_runtime(runtime_id: str, req: RuntimeUpdateRequest) -> dict[str, Any]:
         try:
             patch = {k: v for k, v in req.model_dump().items() if v is not None}
             return store.update_runtime(runtime_id, patch)
@@ -1397,7 +1400,7 @@ def create_desktop_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.post("/runtimes/{runtime_id}/default")
-    async def set_default_runtime(runtime_id: str) -> dict[str, Any]:
+    def set_default_runtime(runtime_id: str) -> dict[str, Any]:
         try:
             runtimes = store.set_default_runtime(runtime_id)
             active = next((r for r in runtimes if r["isDefault"]), runtimes[0])
@@ -1440,7 +1443,7 @@ def create_desktop_router(
         await ext_hub.handle_websocket(websocket)
 
     @router.get("/extension/wake", response_class=HTMLResponse)
-    async def extension_wake_page(
+    def extension_wake_page(
         request: Request,
         token: str = "",
         runtimeId: str = "rt_extension_bridge",
@@ -1456,11 +1459,12 @@ def create_desktop_router(
                 port=port,
                 runtime_id=runtimeId or "rt_extension_bridge",
                 lang=effective_lang,
+                pair_token=ext_hub.pair_token if ext_hub.has_wake_token(token) else None,
             )
         )
 
     @router.get("/extension/status")
-    async def extension_bridge_status(request: Request) -> dict[str, Any]:
+    def extension_bridge_status(request: Request) -> dict[str, Any]:
         if ext_hub.listen_port is None and request.url.port:
             ext_hub.set_listen_port(request.url.port)
         return ext_hub.status_snapshot()
@@ -1495,7 +1499,7 @@ def create_desktop_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/extension/open-folder")
-    async def open_extension_folder() -> dict[str, Any]:
+    def open_extension_folder() -> dict[str, Any]:
         try:
             target = ext_hub.prepare_extension_dir()
         except OSError as exc:
@@ -1527,17 +1531,17 @@ def create_desktop_router(
         store.refresh_browser_installations()
 
     @router.get("/runtimes/{runtime_id}/install")
-    async def get_runtime_install_status(runtime_id: str) -> dict[str, Any]:
+    def get_runtime_install_status(runtime_id: str) -> dict[str, Any]:
         _require_cloak_runtime(runtime_id)
         return installer.snapshot()
 
     @router.post("/runtimes/{runtime_id}/install")
-    async def start_runtime_install(runtime_id: str) -> dict[str, Any]:
+    def start_runtime_install(runtime_id: str) -> dict[str, Any]:
         _require_cloak_runtime(runtime_id)
         return installer.start(on_complete=_on_cloak_installed)
 
     @router.delete("/runtimes/{runtime_id}/install")
-    async def cancel_runtime_install(runtime_id: str) -> dict[str, Any]:
+    def cancel_runtime_install(runtime_id: str) -> dict[str, Any]:
         _require_cloak_runtime(runtime_id)
         return installer.cancel()
 
@@ -1553,26 +1557,26 @@ def create_desktop_router(
         return {"seed": seed, "runtime": store.get_runtime(runtime_id)}
 
     @router.get("/geoip/status")
-    async def get_geoip_status() -> dict[str, Any]:
+    def get_geoip_status() -> dict[str, Any]:
         return geoip_mgr.snapshot()
 
     @router.post("/geoip/download")
-    async def start_geoip_download() -> dict[str, Any]:
+    def start_geoip_download() -> dict[str, Any]:
         return geoip_mgr.start_download()
 
     @router.delete("/geoip/download")
-    async def cancel_geoip_download() -> dict[str, Any]:
+    def cancel_geoip_download() -> dict[str, Any]:
         return geoip_mgr.cancel()
 
     @router.delete("/geoip/database")
-    async def delete_geoip_database() -> dict[str, Any]:
+    def delete_geoip_database() -> dict[str, Any]:
         try:
             return geoip_mgr.delete()
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post("/shutdown")
-    async def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
+    def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
         token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "")
         supplied = request.headers.get("X-Dscrawler-Desktop-Shutdown", "")
         if not token or not compare_digest(token.encode(), supplied.encode()):
@@ -1599,7 +1603,7 @@ def create_desktop_router(
                 store.data_dir,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
     @router.put("/storage")
     async def update_storage_engine(req: StorageConfigRequest) -> dict[str, Any]:
@@ -1610,14 +1614,14 @@ def create_desktop_router(
                 migrate_data=req.migrateData,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
     @router.get("/output-targets")
-    async def list_output_targets(kind: str | None = Query(default=None)) -> dict[str, Any]:
+    def list_output_targets(kind: str | None = Query(default=None)) -> dict[str, Any]:
         return {"targets": store.list_output_targets(kind=kind)}
 
     @router.post("/output-targets", status_code=201)
-    async def create_output_target(req: OutputTargetSaveRequest) -> dict[str, Any]:
+    def create_output_target(req: OutputTargetSaveRequest) -> dict[str, Any]:
         try:
             target = store.create_output_target(
                 name=req.name,
@@ -1630,7 +1634,7 @@ def create_desktop_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.put("/output-targets/{target_id}")
-    async def update_output_target(target_id: str, req: OutputTargetUpdateRequest) -> dict[str, Any]:
+    def update_output_target(target_id: str, req: OutputTargetUpdateRequest) -> dict[str, Any]:
         try:
             target = store.update_output_target(
                 target_id,
@@ -1642,10 +1646,10 @@ def create_desktop_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
     @router.delete("/output-targets/{target_id}")
-    async def delete_output_target(target_id: str) -> dict[str, Any]:
+    def delete_output_target(target_id: str) -> dict[str, Any]:
         if not store.delete_output_target(target_id):
             raise HTTPException(status_code=404, detail=f"未找到输出连接器 '{target_id}'。")
         return {"deleted": True, "id": target_id}
@@ -1662,14 +1666,14 @@ def create_desktop_router(
             cfg = store._normalize_output_target_config(req.kind, req.config, existing=existing_cfg)
             return await test_output_target(req.kind, cfg)
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail=redact_sensitive_text(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
     # ── Data Center ──────────────────────────────────────────────────────────
 
     @router.get("/data/records")
-    async def list_data_records(
+    def list_data_records(
         query: str = Query(default=""),
         ruleId: str | None = Query(default=None),
         datasetName: str | None = Query(default=None),
@@ -1697,14 +1701,14 @@ def create_desktop_router(
         )
 
     @router.get("/data/records/{record_id}")
-    async def get_data_record(record_id: str) -> dict[str, Any]:
+    def get_data_record(record_id: str) -> dict[str, Any]:
         try:
             return {"record": store.get_emitted_record(record_id)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post("/data/records/export")
-    async def export_data_records(req: DataRecordsExportRequest) -> Response:
+    def export_data_records(req: DataRecordsExportRequest) -> Response:
         records = store.select_emitted_records(
             record_ids=req.ids,
             query=req.query,
@@ -2066,9 +2070,9 @@ def create_desktop_router(
                     password=pw,
                 )
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=redact_sensitive_text(exc)) from exc
         result = await test_proxy_egress(spec)
-        return {"result": result}
+        return {"result": redact_data(result)}
 
     @router.post("/proxies/test-all")
     async def test_all_proxies() -> dict[str, Any]:
@@ -2077,7 +2081,7 @@ def create_desktop_router(
 
         async def _probe(item: dict[str, Any]) -> None:
             async with sem:
-                res = await test_proxy_egress(ProxySpec.from_dict(item))
+                res = redact_data(await test_proxy_egress(ProxySpec.from_dict(item)))
                 await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
 
         await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
@@ -2108,7 +2112,8 @@ def create_desktop_router(
                 try:
                     res = await test_proxy_egress(ProxySpec.from_dict(item))
                 except Exception as exc:
-                    res = {"ok": False, "error": str(exc)}
+                    res = {"ok": False, "error": redact_sensitive_text(exc)}
+                res = redact_data(res)
                 await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
                 if res.get("ok"):
                     ok_count += 1
@@ -2349,6 +2354,9 @@ def create_desktop_app(
         body = await request.body()
         headers = {k: v for k, v in request.headers.items() if k.lower() not in ("host", "content-length", "accept-encoding")}
         headers["accept-encoding"] = "identity"
+        sidecar_token = api_token((DESKTOP_TOKEN_ENV,))
+        if sidecar_token:
+            headers["x-dscrawler-desktop-token"] = sidecar_token
         client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0), trust_env=False)
         try:
             token = os.environ.get("DSCRAWLER_DESKTOP_SHUTDOWN_TOKEN", "")
@@ -2442,6 +2450,20 @@ def create_desktop_app(
             await self.app_inner(scope, receive, send)
 
     core_app.add_middleware(PathRewriteMiddleware)
+    # Every non-exempt HTTP/WebSocket request must come from the Desktop shell
+    # (valid API token) or a non-browser local client without a hostile Origin.
+    core_app.add_middleware(
+        LocalServiceGuard,
+        token_env=(DESKTOP_TOKEN_ENV,),
+        exempt_paths=(
+            "/desktop/ready",
+            "/desktop/health",
+            "/health",
+            "/desktop/extension/wake",
+        ),
+        exempt_prefixes=("/desktop/ws/extension",),
+        service_name="desktop",
+    )
 
     # Serve packaged frontend UI from dist-web if built
     if resolved_dist.is_dir():

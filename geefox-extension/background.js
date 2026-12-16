@@ -222,19 +222,21 @@ async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", tit
       /* keep fallback targetId */
     }
   }
-  managedTabs.set(tabId, {
-    tabId,
-    targetId,
-    ownedByGeeFox: Boolean(ownedByGeeFox),
-    attached: true,
-  });
-  await updateBadge();
   let tabInfo = null;
   try {
     tabInfo = await chrome.tabs.get(tabId);
   } catch {
     tabInfo = null;
   }
+  managedTabs.set(tabId, {
+    tabId,
+    targetId,
+    ownedByGeeFox: Boolean(ownedByGeeFox),
+    attached: true,
+    url: String(tabInfo?.url || url || "about:blank"),
+    title: String(tabInfo?.title || title || ""),
+  });
+  await updateBadge();
   return {
     tabId,
     targetId,
@@ -257,6 +259,61 @@ function normalizeSameSiteToChrome(raw) {
   if (raw === "Strict") return "strict";
   if (raw === "Lax") return "lax";
   return "unspecified";
+}
+
+function isExtensionPageSender(sender) {
+  return Boolean(
+    sender
+    && sender.id === chrome.runtime.id
+    && typeof sender.url === "string"
+    && sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`)
+  );
+}
+
+function isWakePageSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id || typeof sender.url !== "string") return false;
+  try {
+    const url = new URL(sender.url);
+    return (url.protocol === "http:")
+      && (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+      && url.pathname.startsWith("/desktop/extension/wake");
+  } catch {
+    return false;
+  }
+}
+
+async function allowedManagedHosts(params) {
+  const ids = [];
+  if (params && params.tabId !== undefined && params.tabId !== null) {
+    const tid = Number(params.tabId);
+    if (managedTabs.has(tid)) ids.push(tid);
+  } else {
+    ids.push(...managedTabs.keys());
+  }
+  const hosts = new Set();
+  for (const tabId of ids) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const url = new URL(String(tab?.url || ""));
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        hosts.add(url.hostname.toLowerCase());
+      }
+    } catch {
+      /* tab closed or not http(s) */
+    }
+  }
+  return hosts;
+}
+
+function hostAllowedByHosts(host, allowedHosts) {
+  const clean = String(host || "").replace(/^\./, "").toLowerCase();
+  if (!clean || !allowedHosts) return false;
+  for (const allowed of allowedHosts) {
+    if (clean === allowed || clean.endsWith("." + allowed) || allowed.endsWith("." + clean)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function handleBridgeRpc(method, params) {
@@ -430,35 +487,64 @@ async function handleBridgeRpc(method, params) {
     }
 
     case "get_cookies": {
-      const all = await chrome.cookies.getAll({});
-      const cookies = all.map((c) => {
-        const mapped = {
-          name: c.name,
-          value: c.value,
-          domain: c.domain,
-          path: c.path,
-          expires: c.session || typeof c.expirationDate !== "number" ? -1 : c.expirationDate,
-          size: c.name.length + c.value.length,
-          httpOnly: Boolean(c.httpOnly),
-          secure: Boolean(c.secure),
-          session: Boolean(c.session),
-          priority: "Medium",
-        };
-        const ss = normalizeSameSiteFromChrome(c.sameSite);
-        if (ss) mapped.sameSite = ss;
-        return mapped;
-      });
+      // Only cookies for the controlled tab origin(s) may leave the browser.
+      const allowedHosts = await allowedManagedHosts(params);
+      if (!allowedHosts.size) return { cookies: [] };
+      const seen = new Set();
+      const cookies = [];
+      for (const host of allowedHosts) {
+        for (const scheme of ["https", "http"]) {
+          let all = [];
+          try {
+            all = await chrome.cookies.getAll({ url: `${scheme}://${host}/` });
+          } catch {
+            all = [];
+          }
+          for (const c of all) {
+            const key = `${c.storeId}|${c.domain}|${c.path}|${c.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const mapped = {
+              name: c.name,
+              value: c.value,
+              domain: c.domain,
+              path: c.path,
+              expires: c.session || typeof c.expirationDate !== "number" ? -1 : c.expirationDate,
+              size: c.name.length + c.value.length,
+              httpOnly: Boolean(c.httpOnly),
+              secure: Boolean(c.secure),
+              session: Boolean(c.session),
+              priority: "Medium",
+            };
+            const ss = normalizeSameSiteFromChrome(c.sameSite);
+            if (ss) mapped.sameSite = ss;
+            cookies.push(mapped);
+          }
+        }
+      }
       return { cookies };
     }
 
     case "set_cookies": {
       const items = Array.isArray(params?.cookies) ? params.cookies : [];
+      const allowedHosts = await allowedManagedHosts(params);
+      if (!allowedHosts.size) return {};
       for (const item of items) {
         if (!item?.name) continue;
         const domain = String(item.domain || "").replace(/^\./, "");
         const scheme = item.secure ? "https" : "http";
         const cookieUrl = item.url || (domain ? `${scheme}://${domain}${item.path || "/"}` : "");
         if (!cookieUrl) continue;
+        let targetHost = "";
+        try {
+          targetHost = new URL(cookieUrl).hostname;
+        } catch {
+          targetHost = domain;
+        }
+        const effectiveHost = domain || targetHost;
+        if (!hostAllowedByHosts(effectiveHost, allowedHosts) || !hostAllowedByHosts(targetHost, allowedHosts)) {
+          continue;
+        }
         const details = {
           url: cookieUrl,
           name: String(item.name),
@@ -484,19 +570,29 @@ async function handleBridgeRpc(method, params) {
     }
 
     case "clear_cookies": {
-      const all = await chrome.cookies.getAll({});
-      for (const c of all) {
-        const scheme = c.secure ? "https" : "http";
-        const host = String(c.domain || "").replace(/^\./, "");
-        if (!host) continue;
-        try {
-          await chrome.cookies.remove({
-            url: `${scheme}://${host}${c.path || "/"}`,
-            name: c.name,
-            storeId: c.storeId,
-          });
-        } catch {
-          /* ignore */
+      const allowedHosts = await allowedManagedHosts(params);
+      if (!allowedHosts.size) return {};
+      for (const allowedHost of allowedHosts) {
+        for (const scheme of ["https", "http"]) {
+          let all = [];
+          try {
+            all = await chrome.cookies.getAll({ url: `${scheme}://${allowedHost}/` });
+          } catch {
+            all = [];
+          }
+          for (const c of all) {
+            const host = String(c.domain || "").replace(/^\./, "");
+            if (!host || !hostAllowedByHosts(host, new Set([allowedHost]))) continue;
+            try {
+              await chrome.cookies.remove({
+                url: `${scheme}://${host}${c.path || "/"}`,
+                name: c.name,
+                storeId: c.storeId,
+              });
+            } catch {
+              /* ignore */
+            }
+          }
         }
       }
       return {};
@@ -535,7 +631,7 @@ async function ensureWebSocketConnected(forceReconnect = false) {
     }
 
     return await new Promise((resolve) => {
-      const wsUrl = `ws://127.0.0.1:${pairing.port}/desktop/ws/extension?token=${encodeURIComponent(pairing.pairToken)}`;
+      const wsUrl = `ws://127.0.0.1:${pairing.port}/desktop/ws/extension`;
       let settled = false;
       let socket = null;
       const finish = (ok) => {
@@ -552,7 +648,8 @@ async function ensureWebSocketConnected(forceReconnect = false) {
       };
 
       try {
-        socket = new WebSocket(wsUrl);
+        // Send the pairing token as a subprotocol so it never lands in URL logs.
+        socket = new WebSocket(wsUrl, ["dscrawler-pair", `pair.${pairing.pairToken}`]);
         connectingSocket = socket;
       } catch {
         finish(false);
@@ -691,6 +788,14 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   }
 });
 
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const entry = managedTabs.get(tabId);
+  if (!entry) return;
+  if (typeof changeInfo?.url === "string" && changeInfo.url) entry.url = changeInfo.url;
+  if (typeof tab?.url === "string" && tab.url) entry.url = tab.url;
+  if (typeof tab?.title === "string" && tab.title) entry.title = tab.title;
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (authorizedTabId === tabId) {
     authorizedTabId = null;
@@ -706,10 +811,29 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
+function sameOriginOrBlank(openerUrl, targetUrl) {
+  if (!targetUrl || targetUrl === "about:blank") return true;
+  try {
+    return new URL(openerUrl).origin === new URL(targetUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 async function maybeAttachPopupTab(tabId, sourceTabId, url = "about:blank") {
   if (!managedTabs.has(sourceTabId) || managedTabs.has(tabId) || pendingPopupTabIds.has(tabId)) {
     return;
   }
+  // Only keep popups that stay on the controlled tab's origin; cross-site
+  // popups (ads, OAuth, trackers) must not be silently attached.
+  let openerUrl = "";
+  try {
+    const openerTab = await chrome.tabs.get(sourceTabId);
+    openerUrl = String(openerTab?.url || "");
+  } catch {
+    openerUrl = "";
+  }
+  if (!openerUrl || !sameOriginOrBlank(openerUrl, String(url || "about:blank"))) return;
   pendingPopupTabIds.add(tabId);
   try {
     const info = await attachManagedTab(tabId, {
@@ -748,13 +872,30 @@ chrome.tabs.onCreated.addListener((tab) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = message?.type;
+  const fromExtensionPage = isExtensionPageSender(sender);
 
   if (type === "geefox.wake_pair") {
+    // Only the wake page injected by this extension may pair; other messages
+    // must come from the extension's own popup/options pages.
+    if (!isWakePageSender(sender)) {
+      sendResponse({ ok: false, error: msg("errInvalidSender", undefined, "拒绝来自非配对页面的配对请求") });
+      return false;
+    }
     (async () => {
       try {
         const nextPort = Number(message.port);
         const nextToken = String(message.pairToken || "");
         const nextRuntimeId = String(message.runtimeId || "rt_extension_bridge");
+        const senderPort = Number(new URL(sender.url).port || 80);
+        const wakeToken = String(message.wakeToken || "");
+        if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535 || nextPort !== senderPort) {
+          sendResponse({ ok: false, error: msg("errInvalidPairing", undefined, "配对端口与页面来源不一致") });
+          return;
+        }
+        if (!/^[A-Za-z0-9_-]{8,256}$/.test(nextToken) || !wakeToken || wakeToken.length > 64) {
+          sendResponse({ ok: false, error: msg("errInvalidPairing", undefined, "配对凭据格式无效") });
+          return;
+        }
         const prevPairing = await loadPairing();
         const samePairing = Boolean(
           prevPairing
@@ -762,6 +903,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           && prevPairing.pairToken === nextToken
           && prevPairing.runtimeId === nextRuntimeId
         );
+        if (prevPairing && prevPairing.pairToken !== nextToken) {
+          sendResponse({
+            ok: false,
+            error: msg("errPairingTokenChanged", undefined, "配对凭据与已保存的不一致；如更换了桌面端数据目录，请先在扩展弹窗中点「清除配对」。"),
+          });
+          return;
+        }
+        if (!samePairing && prevPairing && ws && ws.readyState === WebSocket.OPEN) {
+          sendResponse({
+            ok: false,
+            error: msg("errAlreadyPaired", undefined, "扩展已连接到另一个桌面服务，请在扩展弹窗中断开后重试。"),
+          });
+          return;
+        }
         if (!samePairing) {
           await savePairing({
             port: nextPort,
@@ -822,6 +977,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
     return true;
   }
+
+  if (type.startsWith("popup.") && !fromExtensionPage) return false;
 
   if (type === "popup.get_state") {
     (async () => {
@@ -905,6 +1062,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         await detachAllManagedTabs({ closeOwned: false });
         sendWsMessage({ type: "user_stopped_control" });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (type === "popup.forget_pairing") {
+    (async () => {
+      try {
+        await detachAllManagedTabs({ closeOwned: false });
+        pendingWakeToken = null;
+        disconnectWebSocket(true);
         sendResponse({ ok: true });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || String(err) });

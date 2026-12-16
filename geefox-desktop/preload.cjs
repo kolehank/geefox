@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("dsCrawlerDesktop", {
   isElectron: true,
   platform: process.platform,
   getBackendPort: () => ipcRenderer.sendSync("dscrawler:backend-port"),
+  getBackendToken: () => ipcRenderer.sendSync("dscrawler:backend-token"),
+  confirmAction: (payload) => ipcRenderer.invoke("dscrawler:confirm-dialog", payload),
   getSystemLocale: () => ipcRenderer.sendSync("dscrawler:system-locale"),
   setCloseBehavior: (behavior) => ipcRenderer.send("dscrawler:close-behavior", behavior),
   setGpuAcceleration: (enabled) => ipcRenderer.send("dscrawler:gpu-acceleration", enabled),

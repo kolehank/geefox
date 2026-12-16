@@ -6,6 +6,8 @@ import asyncio
 import base64
 from contextlib import AsyncExitStack, suppress
 import json
+import logging
+import os
 import random
 import time
 import uuid
@@ -92,6 +94,8 @@ from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
 from geefox_actuator.node_packages import InstalledCustomNode, NodePackage, NodeRegistry, TYPE, validate_output, validate_value
 from geefox_actuator.protocol import get_node_spec_map
 
+log = logging.getLogger(__name__)
+
 EventCallback = Callable[[ActuatorEvent], Awaitable[None] | None]
 
 _LINEAR_EXECUTORS = {
@@ -150,6 +154,32 @@ _BROWSER_MUTATIONS = {
     "flow.start", "page.navigate", "page.emulate", "page.network_tap", "page.storage",
     "code.script", "control.loop", "net.proxy", "cloak.identity_switch", "cloak.human_action",
 }
+
+
+_TEMPLATE_UNSAFE_NODE_TYPES = frozenset({"code.script", "system.shell", "io.file"})
+
+
+def _template_unsafe_reason(node: GFlowNode, packages: dict[str, Any]) -> str | None:
+    """Describe why a node is too dangerous to run unattended from an imported template."""
+    if node.type in _TEMPLATE_UNSAFE_NODE_TYPES:
+        return "该节点可以执行脚本或访问本地系统资源"
+    if node.type == "doc.parse":
+        source = str(node.config.get("sourceType") or "text").strip().lower()
+        if source == "file":
+            return "该节点会读取本地文件"
+    package = packages.get(node.type)
+    if package is not None and getattr(package, "implementation", None) == "python_handler":
+        return "该自定义节点包含可执行 Python 代码"
+    return None
+
+
+def _template_unsafe_nodes_allowed() -> bool:
+    return os.getenv("DSCRAWLER_ALLOW_TEMPLATE_UNSAFE_NODES", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def _supports_replay(node_type: str) -> bool:
@@ -232,6 +262,19 @@ class ActuatorRunner:
                 target_ids=target_ids,
             )
         is_template = getattr(compiled.workflow, "templateSetup", False)
+        if is_template and not _template_unsafe_nodes_allowed():
+            for node in compiled.workflow.nodes:
+                if node.disabled:
+                    continue
+                if target_ids is not None and node.id not in target_ids:
+                    continue
+                reason = _template_unsafe_reason(node, self.node_packages)
+                if reason:
+                    raise ValueError(
+                        f"模板工作流默认禁止运行高风险节点「{node.label}」({node.type})：{reason}。"
+                        "请将其复制为本地流程并确认来源可信；确有必要时可显式设置环境变量 "
+                        "DSCRAWLER_ALLOW_TEMPLATE_UNSAFE_NODES=1。"
+                    )
         if self.node_manager is None and not is_template:
             return
         custom_bundles = {
@@ -2323,6 +2366,9 @@ class ActuatorRunner:
                     if page_wait_ms > 0:
                         await asyncio.sleep(page_wait_ms / 1000.0)
                 except Exception:
+                    # A real failure here (timeout, crashed page) should be
+                    # visible in logs instead of silently ending pagination.
+                    log.warning("Pagination stopped early at page %s of node %s", page_idx + 1, node.slug, exc_info=True)
                     break
 
         elif loop_mode == "while":

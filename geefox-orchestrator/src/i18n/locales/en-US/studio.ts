@@ -62,6 +62,9 @@ export const ORCHESTRATOR_STUDIO_EN_US: Record<string, string> = {
   "未命名流程": "Untitled Workflow",
   "删除流程 {name}": "Delete workflow {name}",
   "删除流程": "Delete Workflow",
+  "将删除「{name}」及其本地草稿，此操作不可撤销。": "This will delete \"{name}\" and its local draft. This cannot be undone.",
+  "删除": "Delete",
+  "已取消删除。": "Deletion cancelled.",
   "取消": "Cancel",
   "「{name}」将从此浏览器删除。": "\"{name}\" will be deleted from this browser.",
 

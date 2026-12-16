@@ -71,6 +71,9 @@
   "btnRefreshStatus": {
     "message": "刷新连接状态"
   },
+  "btnForgetPairing": {
+    "message": "清除配对"
+  },
   "btnStopControl": {
     "message": "停止 DsCrawler 控制"
   },

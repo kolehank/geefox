@@ -59,7 +59,11 @@ def eval_branch_condition(node: GFlowNode, scope: ExecutionScope) -> tuple[bool,
         else:
             matched = str(right or "") in str(left or "")
     elif op == "matches":
-        matched = bool(re.search(str(right or ""), str(left or "")))
+        pattern = str(right or "")
+        try:
+            matched = bool(re.search(pattern, str(left or "")))
+        except re.error as exc:
+            raise ValueError(f"分支条件中的正则表达式无效：{pattern!r}（{exc}）") from exc
     elif op in ("gt", "gte", "lt", "lte"):
         lf = _to_float_or_none(left)
         rf = _to_float_or_none(right)

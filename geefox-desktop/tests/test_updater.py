@@ -125,7 +125,8 @@ def test_cancel_during_slow_download_write_leaves_no_partial_file(tmp_path: Path
     service = DesktopUpdaterService(tmp_path)
     data = b"update" * 32768
     url = "https://objects.githubusercontent.com/github-production-release-asset/v1/update.exe"
-    service._state["latest"] = {"version": "1", "asset": {"url": url, "file": "update.exe", "size": len(data)}}
+    service._state["latest"] = {"version": "1", "asset": {"url": url, "file": "update.exe", "size": len(data),
+                                                        "sha256": hashlib.sha256(data).hexdigest()}}
     loop_thread = threading.get_ident()
     started = threading.Event()
     release = threading.Event()
@@ -337,3 +338,17 @@ def test_desktop_updater_and_stop_all_routes(tmp_path: Path, monkeypatch):
             assert st_after.json()["activeTaskCount"] == 0
     finally:
         srv.shutdown()
+
+
+def test_download_rejects_manifest_without_sha256(tmp_path: Path) -> None:
+    service = DesktopUpdaterService(tmp_path)
+    service._state["latest"] = {
+        "version": "1",
+        "asset": {
+            "url": "https://objects.githubusercontent.com/github-production-release-asset/v1/update.exe",
+            "file": "update.exe",
+            "size": 10,
+        },
+    }
+    with pytest.raises(ValueError, match="SHA-256"):
+        asyncio.run(service.start_download())

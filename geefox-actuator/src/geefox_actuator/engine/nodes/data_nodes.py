@@ -10,6 +10,7 @@ import hmac as hmac_lib
 import inspect
 import json
 import mimetypes
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -34,6 +35,36 @@ def _unwrap_items_if_envelope(val: Any) -> Any:
     return val
 
 
+def _local_file_roots(artifacts: ArtifactStore) -> list[Path]:
+    """Directories that local files may be read from.
+
+    Arbitrary absolute paths are never accepted: callers can only read files
+    under the artifact store or an explicitly configured root
+    (`DSCRAWLER_LOCAL_FILE_ROOTS`, separated by the OS path separator).
+    """
+    roots: list[Path] = [artifacts.root_dir.resolve()]
+    extra = os.getenv("DSCRAWLER_LOCAL_FILE_ROOTS", "")
+    for item in extra.split(os.pathsep):
+        clean = item.strip()
+        if not clean:
+            continue
+        try:
+            root = Path(clean).expanduser().resolve()
+        except OSError:
+            continue
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _within_roots(path: Path, roots: list[Path]) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return any(resolved == root or root in resolved.parents for root in roots)
+
+
 def _load_artifact_or_file(ref: str, artifacts: ArtifactStore) -> tuple[str, bytes, str]:
     raw_ref = str(ref or "").strip()
     if not raw_ref:
@@ -47,8 +78,14 @@ def _load_artifact_or_file(ref: str, artifacts: ArtifactStore) -> tuple[str, byt
     if candidate.is_file():
         mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
         return candidate.name, candidate.read_bytes(), mime
-    direct = Path(raw_ref)
+    direct = Path(raw_ref).expanduser()
     if direct.is_file():
+        roots = _local_file_roots(artifacts)
+        if not _within_roots(direct, roots):
+            raise ValueError(
+                f"拒绝读取授权目录之外的文件：{raw_ref}。"
+                "请将文件放入产物目录，或通过环境变量 DSCRAWLER_LOCAL_FILE_ROOTS 显式授权根目录。"
+            )
         mime = mimetypes.guess_type(direct.name)[0] or "application/octet-stream"
         return direct.name, direct.read_bytes(), mime
     raise ValueError(f"找不到指定的产物或文件：{raw_ref}")

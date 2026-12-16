@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import hashlib
+import logging
 import os
 from pathlib import Path
 import platform
@@ -21,6 +22,8 @@ import uuid
 import zipfile
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 DEFAULT_RELEASES_API = "https://api.github.com/repos/CloakHQ/CloakBrowser/releases?per_page=100"
 INSTALL_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
@@ -365,6 +368,11 @@ class CloakBrowserInstaller:
                 actual_sha = sha256.hexdigest().lower()
                 if actual_sha != expected_sha.lower():
                     raise RuntimeError(f"CloakBrowser 安装包校验失败（期望 {expected_sha[:12]}，实际 {actual_sha[:12]}）。")
+            else:
+                log.warning(
+                    "CloakBrowser %s 安装包没有可用的 SHA-256 校验值，本次下载跳过完整性校验。",
+                    version,
+                )
 
             self._check_cancelled(cancel_event)
             staging_dir = dest_dir.with_name(f"{dest_dir.name}.partial-{uuid.uuid4().hex}")

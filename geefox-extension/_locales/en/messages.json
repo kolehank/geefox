@@ -71,6 +71,9 @@
   "btnRefreshStatus": {
     "message": "Refresh Connection"
   },
+  "btnForgetPairing": {
+    "message": "Forget Pairing"
+  },
   "btnStopControl": {
     "message": "Stop DsCrawler Control"
   },

@@ -32,12 +32,17 @@ if (typeof window !== "undefined" && (window.location.protocol === "dscrawler:" 
     constructor(url: string | URL, protocols?: string | string[]) {
       const raw = String(url);
       let rewritten = raw;
+      const token = window.dsCrawlerDesktop?.getBackendToken?.() ?? "";
+      const withToken = (value: string) => {
+        if (!token) return value;
+        return `${value}${value.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+      };
       if (raw.includes("/ws/actuator/")) {
         const port = window.dsCrawlerDesktop?.getBackendPort?.() ?? 0;
-        rewritten = `ws://127.0.0.1:${port}/ws/${raw.split("/ws/actuator/")[1]}`;
+        rewritten = withToken(`ws://127.0.0.1:${port}/ws/${raw.split("/ws/actuator/")[1]}`);
       } else if (raw.includes("/ws/preview/")) {
         const port = window.dsCrawlerDesktop?.getBackendPort?.() ?? 0;
-        rewritten = `ws://127.0.0.1:${port}/ws/preview/${raw.split("/ws/preview/")[1]}`;
+        rewritten = withToken(`ws://127.0.0.1:${port}/ws/preview/${raw.split("/ws/preview/")[1]}`);
       }
       super(rewritten, protocols);
     }

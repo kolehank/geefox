@@ -11,7 +11,7 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { useI18n } from "@/i18n";
 
 export interface WorkflowFilesHandle {
-  runOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
+  runOperation: (operation: WorkflowOperation) => Promise<WorkflowOperationResult>;
 }
 
 function summarize({ id, name, nodes }: GFlowWorkflow) {
@@ -139,8 +139,27 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
     setRecent((current) => current === null ? null : entries);
   };
 
+  const confirmAgentDelete = useCallback((name: string) => new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    Modal.confirm({
+      title: t("删除流程"),
+      content: t("将删除「{name}」及其本地草稿，此操作不可撤销。", { name }),
+      okText: t("删除"),
+      cancelText: t("取消"),
+      okButtonProps: { status: "danger" },
+      onOk: () => finish(true),
+      onCancel: () => finish(false),
+      afterClose: () => finish(false),
+    });
+  }), [t]);
+
   useImperativeHandle(operationsRef, () => ({
-    runOperation(operation) {
+    async runOperation(operation) {
       const state = useWorkflowStore.getState();
       if (state.isRunning) return { ok: false, error: t("请等待当前流程运行结束。") };
       const active = state.workflow;
@@ -158,6 +177,7 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
         if (!target) return { ok: false, error: t("没有找到指定流程，请重新查看流程列表。") };
         if (operation.action === "delete") {
           if (target.id === state.manualRunWorkflowId) return { ok: false, error: t("请等待目标流程运行结束。") };
+          if (!await confirmAgentDelete(target.name)) return { ok: false, error: t("已取消删除。") };
           removeWorkflow(target.id);
           const workflow = useWorkflowStore.getState().workflow;
           return { ok: true, activeWorkflowId: workflow.id, target: summarize(target),
