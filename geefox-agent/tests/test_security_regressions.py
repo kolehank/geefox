@@ -88,3 +88,23 @@ def test_agent_token_gate(monkeypatch: pytest.MonkeyPatch) -> None:
         assert client.get("/config", headers={"x-dscrawler-desktop-token": TOKEN}).status_code == 200
         assert client.get("/health").status_code == 200
         assert client.get("/config", headers={"Origin": "https://evil.example"}).status_code == 401
+
+
+def test_agent_toolkit_carries_desktop_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agent -> Actuator HTTP calls must authenticate in the packaged Desktop."""
+    import asyncio
+
+    from geefox_agent.graph_builder import CanvasGraphBuilder
+    from geefox_agent.toolkit import ActuatorToolkit
+
+    monkeypatch.setenv("DSCRAWLER_DESKTOP_API_TOKEN", "agent-sidecar-token")
+    toolkit = ActuatorToolkit(CanvasGraphBuilder(), actuator_url="http://127.0.0.1:1")
+
+    async def check() -> None:
+        client = toolkit._http_client(timeout=0.1)
+        try:
+            assert client.headers.get("x-dscrawler-desktop-token") == "agent-sidecar-token"
+        finally:
+            await client.aclose()
+
+    asyncio.run(check())

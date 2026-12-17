@@ -42,6 +42,7 @@ from geefox_agent.context_manager import (
     _tighten_tail_messages,
 )
 from geefox_agent.graph_builder import CanvasGraphBuilder
+from geefox_agent.local_auth import actuator_auth_headers
 from geefox_agent.recipes import list_recipe_summaries
 from geefox_agent.toolkit import (
     OPENAI_TOOLS_SCHEMA,
@@ -207,7 +208,7 @@ def _format_retry_reason(exc: Exception) -> str:
 
 async def _fetch_desktop_context(actuator_url: str) -> dict[str, Any]:
     try:
-        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False, headers=actuator_auth_headers()) as client:
             resp = await client.get(f"{actuator_url.rstrip('/')}/desktop/health")
             if resp.is_success:
                 data = resp.json()
@@ -229,7 +230,7 @@ async def _detect_desktop_schedules(actuator_url: str) -> bool:
 
 async def _fetch_available_proxies(actuator_url: str) -> list[dict[str, Any]]:
     try:
-        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False, headers=actuator_auth_headers()) as client:
             resp = await client.get(
                 f"{actuator_url.rstrip('/')}/desktop/proxies",
                 params={"enabledOnly": "true"},
@@ -616,7 +617,7 @@ class GeeFoxRuleAgent:
         try:
             catalog: dict[str, Any] = {}
             try:
-                async with httpx.AsyncClient(timeout=3, trust_env=False) as registry_client:
+                async with httpx.AsyncClient(timeout=3, trust_env=False, headers=actuator_auth_headers()) as registry_client:
                     response = await registry_client.get(f"{active_cfg.actuatorUrl.rstrip('/')}/protocol/node-specs")
                     response.raise_for_status()
                     catalog = response.json()
