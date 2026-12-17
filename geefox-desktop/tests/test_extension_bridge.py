@@ -7,6 +7,7 @@ from contextlib import suppress
 import html
 import json
 import os
+import struct
 from pathlib import Path
 import sys
 import time
@@ -801,3 +802,60 @@ def test_extension_i18n_locales_and_wake_html(tmp_path: Path) -> None:
         assert zh_explicit.status_code == 200
         assert '<html lang="zh-CN">' in zh_explicit.text
         assert "DsCrawler · 一键配对" in zh_explicit.text
+
+
+def test_extension_ws_handshake_selects_offered_subprotocol(tmp_path: Path) -> None:
+    """Chromium rejects a handshake when subprotocols are offered but none selected."""
+    import socket
+    import struct
+    import threading
+    import time
+
+    import uvicorn
+    import websockets
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    app = create_desktop_app(data_dir=tmp_path, dist_dir=tmp_path / "dist")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not server.started:
+            time.sleep(0.05)
+        assert server.started
+        token = app.state.desktop_store.get_or_create_extension_pair_token()
+
+        async def handshake() -> None:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/desktop/ws/extension",
+                subprotocols=["dscrawler-pair", f"pair.{token}"],
+                origin="chrome-extension://testext",
+            ) as ws:
+                assert ws.subprotocol == "dscrawler-pair"
+                await ws.send(json.dumps({"type": "ping", "ts": 11}))
+                assert json.loads(await ws.recv()) == {"type": "pong", "ts": 11}
+
+        asyncio.run(handshake())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def test_extension_manifest_icons_are_brand_assets_of_declared_sizes() -> None:
+    ext_dir = Path(__file__).resolve().parents[2] / "geefox-extension"
+    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    declared = {**manifest["icons"], **manifest["action"]["default_icon"]}
+    assert set(declared) >= {"16", "32", "48", "128"}
+    for size, rel in declared.items():
+        path = ext_dir / rel
+        assert path.is_file(), rel
+        raw = path.read_bytes()
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", raw[16:24])
+        assert (width, height) == (int(size), int(size)), rel
+    # The old GeeFox fox icon must not remain referenced by the extension.
+    popup = (ext_dir / "popup.html").read_text(encoding="utf-8")
+    assert 'src="icons/icon48.png"' in popup

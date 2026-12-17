@@ -971,7 +971,15 @@ class ExtensionBridgeHub:
             await websocket.close(code=4403, reason="Forbidden extension origin")
             return
 
-        await websocket.accept()
+        # Chromium refuses a WebSocket handshake when the client offered
+        # subprotocols but the server selected none. Echo the first offered
+        # protocol (the pairing token itself travels as `pair.<token>`).
+        offered = [
+            item.strip()
+            for item in str(websocket.headers.get("sec-websocket-protocol") or "").split(",")
+            if item.strip()
+        ]
+        await websocket.accept(subprotocol=offered[0] if offered else None)
         client_id = f"ext_{uuid4().hex[:10]}"
         client = ExtensionClient(client_id, websocket)
         self._clients[client_id] = client
