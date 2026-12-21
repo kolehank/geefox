@@ -1,25 +1,45 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Input, Modal } from "@arco-design/web-react";
-import { Check, CircleAlert, ExternalLink, Github, Info, LoaderCircle, Upload, X } from "lucide-react";
+import { Check, CircleAlert, ExternalLink, GitCommitHorizontal, Github, GitPullRequest, Info, LoaderCircle, Upload, X } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useI18n } from "@/i18n";
 import type { GFlowWorkflow } from "@/protocol/types";
+import { OFFICIAL_COMMUNITY_SOURCE, sourceRepositoryUrl } from "./templateCommunity";
 import { TEMPLATE_SHARING_ERRORS as ERRORS } from "./templateSharingMessages";
 import { TemplateCommunityCard } from "./TemplateCommunityCard";
 import { TemplateShareBindings, useTemplateShareBindings } from "./TemplateShareBindings";
 import { TEMPLATE_CATEGORIES, templateCategoryLabel } from "./templateSharingTypes";
-import type { GitHubAccount, TemplatePreview, TemplateShareFailure, TemplateSubmission, TemplateUpdateOption, TemplateUpdateTarget } from "./templateSharingTypes";
+import type {
+  GitHubAccount,
+  TemplateCommunitySource,
+  TemplatePreview,
+  TemplatePublishMode,
+  TemplateRepoCapabilities,
+  TemplateShareFailure,
+  TemplateSubmission,
+  TemplateUpdateOption,
+  TemplateUpdateTarget,
+} from "./templateSharingTypes";
 
 const MAX_ICON_BYTES = 256 * 1024;
 const MAX_COVER_EDGE = 1440;
 const WEBP_DATA_PREFIX = "data:image/webp;base64,";
 
-function SubmissionStatus({ submission, updating }: { submission: TemplateSubmission | null; updating: boolean }) {
+function SubmissionStatus({
+  submission,
+  updating,
+  source,
+}: {
+  submission: TemplateSubmission | null;
+  updating: boolean;
+  source: TemplateCommunitySource;
+}) {
   const { t } = useI18n();
+  const isDirect = submission?.publishMode === "direct";
   const queued = submission?.state === "queued";
-  const duplicate = Boolean(submission && !queued && (submission.existing || submission.state !== "pending"));
-  const success = queued || (submission?.state === "pending" && !duplicate);
+  const duplicate = Boolean(submission && !queued && (submission.existing || (submission.state !== "pending" && !isDirect)));
+  const success = queued || (submission?.state === "pending" && !duplicate) || (isDirect && submission?.state === "published" && !submission.existing);
   const Icon = duplicate ? CircleAlert : success ? Check : LoaderCircle;
   let title = t(updating ? "正在提交模板更新…" : "正在分享到模板社区…");
   let detail = "";
@@ -39,6 +59,10 @@ function SubmissionStatus({ submission, updating }: { submission: TemplateSubmis
     else detail = t("这份流程已提交，正在等待审核。");
     if (number) link = t("查看已有 PR #{number}", { number });
     else link = t(submission.state === "published" ? "查看已上架模板" : "查看已有投稿");
+  } else if (isDirect && success) {
+    title = t(updating ? "模板新版已直接发布到主分支" : "模板已直接发布到主分支");
+    detail = t("已推送到 {repo}，稍后即可在社区列表中看到。", { repo: `${source.owner}/${source.repo}` });
+    link = t("查看仓库模板");
   } else if (success) {
     title = t(updating ? "模板更新已提交，正在等待审核" : "模板分享成功，正在等待审核~");
     if (number) link = t("查看审核 PR #{number}", { number });
@@ -97,16 +121,32 @@ async function encodeCover(file: File) {
   }
 }
 
-export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [], onClose, onOpenHistory }: {
+export function ShareTemplateModal({
+  workflow,
+  initialTemplateId,
+  localRules = [],
+  sources = [OFFICIAL_COMMUNITY_SOURCE],
+  activeSource = OFFICIAL_COMMUNITY_SOURCE,
+  onPublished,
+  onClose,
+  onOpenHistory,
+}: {
   workflow?: GFlowWorkflow;
   initialTemplateId?: string;
-  localRules?: readonly { id: string; name: string; workflow: GFlowWorkflow }[];
+  localRules?: readonly { id: string; name: string; workflow?: GFlowWorkflow }[];
+  sources?: readonly TemplateCommunitySource[];
+  activeSource?: TemplateCommunitySource;
+  onPublished?: (source: TemplateCommunitySource) => void;
   onClose: () => void;
-  onOpenHistory: () => void;
+  onOpenHistory: (sourceId?: string) => void;
 }) {
   const { t, locale } = useI18n();
   const bridge = window.dsCrawlerDesktop?.templateSharing;
   const [draftId] = useState(() => globalThis.crypto.randomUUID());
+  const [selectedSourceId, setSelectedSourceId] = useState(activeSource.id);
+  const selectedSource = sources.find((item) => item.id === selectedSourceId) ?? activeSource;
+  const [publishMode, setPublishMode] = useState<TemplatePublishMode>(selectedSource.isOfficial ? "pr" : selectedSource.defaultPublishMode);
+  const [capabilities, setCapabilities] = useState<TemplateRepoCapabilities | null>(null);
   const [title, setTitle] = useState((workflow?.name ?? "").slice(0, 100));
   const [description, setDescription] = useState((workflow?.description ?? "").slice(0, 300));
   const [category, setCategory] = useState("");
@@ -141,6 +181,8 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
   const sourceWorkflow = localWorkflow ?? target?.workflow;
   const { profileParams, choices, hasLocalSettings } = useTemplateShareBindings(localWorkflow);
   const kept = choices.filter((choice) => preserved.has(choice.id));
+  const canPush = Boolean(!selectedSource.isOfficial && capabilities?.sourceId === selectedSource.id && capabilities.canPush);
+  const effectivePublishMode: TemplatePublishMode = !selectedSource.isOfficial && canPush && publishMode === "direct" ? "direct" : "pr";
 
   useEffect(() => {
     let current = true;
@@ -168,11 +210,40 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
   }, [bridge, statusAttempt]);
 
   useEffect(() => {
+    if (selectedSource.isOfficial) {
+      setCapabilities({ sourceId: selectedSource.id, isOfficial: true, canPush: false, defaultBranch: "main" });
+      setPublishMode("pr");
+      return;
+    }
+    let current = true;
+    setCapabilities(null);
+    setPublishMode(selectedSource.defaultPublishMode);
+    if (account && bridge?.repoCapabilities) {
+      void bridge.repoCapabilities(selectedSource.id).then((result) => {
+        if (!current) return;
+        if ("error" in result) {
+          setCapabilities({ sourceId: selectedSource.id, isOfficial: false, canPush: false, defaultBranch: selectedSource.branch || "main" });
+          setPublishMode("pr");
+          return;
+        }
+        setCapabilities(result);
+        setPublishMode(result.canPush ? selectedSource.defaultPublishMode : "pr");
+      }).catch(() => {
+        if (current) {
+          setCapabilities({ sourceId: selectedSource.id, isOfficial: false, canPush: false, defaultBranch: selectedSource.branch || "main" });
+          setPublishMode("pr");
+        }
+      });
+    }
+    return () => { current = false; };
+  }, [account, bridge, selectedSource.id, selectedSource.isOfficial, selectedSource.defaultPublishMode, selectedSource.branch]);
+
+  useEffect(() => {
     let current = true;
     setOptions([]);
     setListFailure(false);
     if (account && bridge && !initialTemplateId) {
-      void bridge.updateTargets(workflow).then((result) => {
+      void bridge.updateTargets(workflow, selectedSource.id).then((result) => {
         if (!current) return;
         if ("error" in result) {
           if (result.error === "reconnect") { setError(result); setPreview(null); setAccount(null); }
@@ -187,14 +258,14 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       }).catch(() => { if (current) setListFailure(true); });
     }
     return () => { current = false; };
-  }, [account, bridge, initialTemplateId, workflow, reload]);
+  }, [account, bridge, initialTemplateId, selectedSource.id, workflow, reload]);
 
   useEffect(() => {
     let current = true;
     setTarget(null);
     setTargetFailure(null);
     if (account && bridge && targetId) {
-      void bridge.loadUpdate(targetId).then((result) => {
+      void bridge.loadUpdate(targetId, selectedSource.id).then((result) => {
         if (!current) return;
         if ("error" in result) {
           if (result.error === "reconnect") { setError(result); setPreview(null); setAccount(null); }
@@ -214,7 +285,7 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       }).catch(() => { if (current) setTargetFailure({ error: "update_unavailable" }); });
     }
     return () => { current = false; };
-  }, [account, bridge, targetId, reload]);
+  }, [account, bridge, selectedSource.id, targetId, reload]);
 
   function changeTarget(id: string) {
     editsToRestore.current = null;
@@ -233,6 +304,19 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       setIcon(undefined);
       setCoverAction("keep");
     }
+  }
+
+  function changeSource(sourceId: string) {
+    if (sourceId === selectedSourceId || working) return;
+    setSelectedSourceId(sourceId);
+    setTarget(null);
+    setTargetId("");
+    setOptions([]);
+    setPreview(null);
+    setError(null);
+    setTargetFailure(null);
+    setListFailure(false);
+    edited.current = false;
   }
 
   const close = () => {
@@ -266,7 +350,12 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
     setWorking("preview");
     try {
       const next = await bridge.prepare({
-        id: draftId, title, description, category, usage,
+        id: draftId,
+        sourceId: selectedSource.id,
+        title,
+        description,
+        category,
+        usage,
         workflow: sourceWorkflow,
         ...(localWorkflow && { profileParams, preserveBindings: kept.map(({ nodeId, key }) => ({ nodeId, key })) }),
         icon: (!target || coverAction === "replace") ? icon?.slice(WEBP_DATA_PREFIX.length) : undefined,
@@ -325,18 +414,17 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
     }
   }
 
-  async function publish(event: MouseEvent<HTMLButtonElement>) {
+  async function submitWithMode(modeOverride?: TemplatePublishMode) {
     if (!bridge || !account || !preview || !alive.current || working || submission || draftBusy.current) return;
-    // A fast second click on Next can land on the newly mounted confirmation
-    // button. Chromium may restart the native click count for the new element.
-    const first = nextClick.current;
-    if (event.detail > 1 || (event.detail === 1 && first && event.timeStamp - first.time < 500
-      && Math.abs(event.clientX - first.x) <= 4 && Math.abs(event.clientY - first.y) <= 4)) return;
     draftBusy.current = true;
     setError(null);
     setWorking("publish");
     try {
-      const response = await bridge.submit(preview.id, account.login);
+      const chosenMode = modeOverride ?? effectivePublishMode;
+      const response = await bridge.submit(preview.id, account.login, {
+        sourceId: selectedSource.id,
+        publishMode: selectedSource.isOfficial ? "pr" : chosenMode,
+      });
       if (!alive.current) return;
       if ("error" in response) {
         if (response.error === "reconnect") { setAccount(null); setPreview(null); }
@@ -344,6 +432,9 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       } else {
         setError(null);
         setSubmission(response);
+        if (response.publishMode === "direct" && response.state === "published" && !response.existing) {
+          onPublished?.(selectedSource);
+        }
       }
     } catch {
       if (alive.current) setError({ error: "not_available" });
@@ -352,6 +443,15 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       if (alive.current) setWorking(null);
       else void bridge.discard(preview.id).catch(() => {});
     }
+  }
+
+  async function publish(event: MouseEvent<HTMLButtonElement>) {
+    // A fast second click on Next can land on the newly mounted confirmation
+    // button. Chromium may restart the native click count for the new element.
+    const first = nextClick.current;
+    if (event.detail > 1 || (event.detail === 1 && first && event.timeStamp - first.time < 500
+      && Math.abs(event.clientX - first.x) <= 4 && Math.abs(event.clientY - first.y) <= 4)) return;
+    await submitWithMode();
   }
 
   const valid = Boolean(sourceWorkflow && title.trim() && description.trim() && category && (!targetId || target));
@@ -367,6 +467,9 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
     : configured === false ? (bridge ? ERRORS.not_configured : ERRORS.not_available) : "";
   const checkingConnection = configured === null && !error;
   const authorizing = working === "oauth";
+  const submitLabel = effectivePublishMode === "direct"
+    ? t(targetId ? "直接更新主分支" : "直接发布到主分支")
+    : t(targetId ? "提交更新" : (selectedSource.isOfficial ? "提交公开审核" : "提交 PR"));
   const accountControls = account && <div className="desktop-template-share-preview-actions">
     <Github size={14} aria-hidden="true" /><span title={`@${account.login}`}>@{account.login}</span>
     <StudioButton className="studio-button" disabled={Boolean(working)} onClick={() => void disconnect()}>
@@ -387,7 +490,7 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
           onClick={close}>
           {finished ? t("完成") : t("取消")}
         </StudioButton>
-        {finished && <StudioButton className="studio-button" onClick={() => { close(); onOpenHistory(); }}>
+        {finished && <StudioButton className="studio-button" onClick={() => { close(); onOpenHistory(selectedSource.id); }}>
           {t("查看我的分享")}
         </StudioButton>}
         {!finished && (!preview ? (
@@ -398,7 +501,7 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
         ) : (
           <StudioButton key="submit" className="studio-button primary-button" disabled={Boolean(working)} onClick={publish}
             onKeyDown={(event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}>
-            {t(targetId ? "提交更新" : "提交公开审核")}
+            {submitLabel}
           </StudioButton>
         ))}
       </div>}>
@@ -424,11 +527,24 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
           ) : null}
         </section>
       ) : submission || sharing ? (
-        <SubmissionStatus submission={sharing ? null : submission} updating={Boolean(targetId)} />
+        <SubmissionStatus submission={sharing ? null : submission} updating={Boolean(targetId)} source={selectedSource} />
       ) : preview ? (
         <div className="desktop-template-share-preview">
-          <p className="desktop-template-share-preview-copy">{target ? t("审核通过后，社区将显示新版 {version}。", { version: target.nextVersion })
-            : t("若您的模板成功发布到社区，它在其他用户眼中是这样的。")}</p>
+          <div className="desktop-template-target-banner" data-official={selectedSource.isOfficial || undefined}>
+            <Info size={14} aria-hidden="true" />
+            <span>
+              {t("目标社区：{name}", { name: selectedSource.isOfficial ? t("官方社区") : selectedSource.name })}
+              {" ("}{selectedSource.owner}/{selectedSource.repo}{")"}
+              {!selectedSource.isOfficial && ` · ${t(effectivePublishMode === "direct" ? "直接发布到主分支" : "提交 PR")}`}
+            </span>
+          </div>
+          <p className="desktop-template-share-preview-copy">
+            {effectivePublishMode === "direct"
+              ? (target ? t("确认后将直接把新版 {version} 推送到目标仓库主分支。", { version: target.nextVersion })
+                : t("确认后将直接发布到目标仓库主分支。"))
+              : (target ? t("审核通过后，社区将显示新版 {version}。", { version: target.nextVersion })
+                : t("若您的模板成功发布到社区，它在其他用户眼中是这样的。"))}
+          </p>
           <TemplateCommunityCard title={preview.title} description={preview.description}
             category={t(templateCategoryLabel(category))} author={account?.login} icon={icon} workflow={sourceWorkflow} />
           {localWorkflow && preview.bindings.length > 0 && (
@@ -447,6 +563,64 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
       ) : (
         <div className="desktop-template-share-form" onChangeCapture={() => { edited.current = true; }}>
           {accountControls}
+          <div className="desktop-template-share-field">
+            <label id="template-share-community">{t("目标社区")}</label>
+            {sources.length > 1 && !initialTemplateId ? (
+              <StudioSelect aria-labelledby="template-share-community" value={selectedSource.id} disabled={Boolean(working)}
+                onChange={(value: string) => changeSource(value)}>
+                {sources.map((source) => (
+                  <StudioSelect.Option key={source.id} value={source.id}>
+                    {source.isOfficial ? t("官方社区") : source.name} ({source.owner}/{source.repo})
+                  </StudioSelect.Option>
+                ))}
+              </StudioSelect>
+            ) : (
+              <div className="desktop-template-target-banner" data-official={selectedSource.isOfficial || undefined}>
+                <Info size={14} aria-hidden="true" />
+                <span>
+                  {selectedSource.isOfficial ? t("官方社区") : selectedSource.name} ({selectedSource.owner}/{selectedSource.repo})
+                </span>
+              </div>
+            )}
+          </div>
+          {!selectedSource.isOfficial && (
+            <div className="desktop-template-share-field desktop-template-publish-mode">
+              <label>{t("发布方式")}</label>
+              <div
+                className="canvas-view-tabs desktop-template-publish-mode-group"
+                role="group"
+                aria-label={t("发布方式")}
+              >
+                <StudioButton
+                  type="button"
+                  className="canvas-view-tab"
+                  aria-pressed={effectivePublishMode === "pr"}
+                  disabled={Boolean(working)}
+                  onClick={() => setPublishMode("pr")}
+                >
+                  <GitPullRequest size={13} aria-hidden="true" />
+                  <span>{t("提交 PR")}</span>
+                </StudioButton>
+                <StudioButton
+                  type="button"
+                  className="canvas-view-tab"
+                  aria-pressed={effectivePublishMode === "direct"}
+                  disabled={Boolean(working) || !canPush}
+                  onClick={() => setPublishMode("direct")}
+                >
+                  <GitCommitHorizontal size={13} aria-hidden="true" />
+                  <span>{t("直接发布到主分支")}</span>
+                </StudioButton>
+              </div>
+              <span className="desktop-template-share-hint">
+                {capabilities === null
+                  ? t("正在检测仓库写入权限…")
+                  : canPush
+                    ? t("您拥有该仓库写入权限，可选择直接发布到主分支 {branch} 或提交 PR。", { branch: capabilities.defaultBranch })
+                    : t("当前账号仅有只读权限，将自动通过 Fork 提交 PR。")}
+              </span>
+            </div>
+          )}
           {options.length > 0 && !initialTemplateId && <div className="desktop-template-share-field">
             <label id="template-share-target">{t("发布到")}</label>
             <StudioSelect aria-labelledby="template-share-target" value={targetId || "new"} disabled={Boolean(working)}
@@ -475,9 +649,23 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
             <StudioSelect aria-labelledby="template-update-workflow" value={localSnapshot?.id ?? "@published"} disabled={Boolean(working)}
               onChange={(id: string) => {
                 const selected = localRules.find((rule) => rule.id === id);
-                setLocalSnapshot(selected && structuredClone(selected.workflow));
                 setPreserved(new Set());
                 setError(null);
+                if (!selected) {
+                  setLocalSnapshot(undefined);
+                  return;
+                }
+                if (selected.workflow) {
+                  setLocalSnapshot(structuredClone(selected.workflow));
+                  return;
+                }
+                void fetch(`/api/actuator/desktop/rules/${encodeURIComponent(selected.id)}`, { cache: "no-store" })
+                  .then((resp) => (resp.ok ? resp.json() : null))
+                  .then((detail) => {
+                    if (detail?.workflow) setLocalSnapshot(structuredClone(detail.workflow));
+                    else setError({ error: t("读取流程详情失败") });
+                  })
+                  .catch(() => setError({ error: t("读取流程详情失败") }));
               }}>
               <StudioSelect.Option value="@published">{t("保留已上架的流程")}</StudioSelect.Option>
               <StudioSelect.OptGroup label={t("使用本地流程")}>{localRules.map((rule) =>
@@ -533,8 +721,16 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
         </div>
       )}
       {account && problem && !finished && <p role="alert" className="desktop-template-share-feedback" data-error>{t(problem)}</p>}
+      {error?.error === "branch_protected" && preview && !finished && (
+        <StudioButton className="studio-button" disabled={Boolean(working)} onClick={() => {
+          setPublishMode("pr");
+          void submitWithMode("pr");
+        }}>
+          {t("改用提交 PR 重试")}
+        </StudioButton>
+      )}
       {failurePR && !finished && <StudioButton className="studio-button" onClick={() => {
-        void window.dsCrawlerDesktop?.openExternalUrl?.(`https://github.com/kolehank/dscrawler-templates/pull/${failurePR}`).catch(() => {});
+        void window.dsCrawlerDesktop?.openExternalUrl?.(`${sourceRepositoryUrl(selectedSource)}/pull/${failurePR}`).catch(() => {});
       }}>{t("查看已有 PR #{number}", { number: failurePR })}<ExternalLink size={13} /></StudioButton>}
       {error?.error === "update_stale" && !finished && <StudioButton className="studio-button" onClick={() => {
         if (account && target) {

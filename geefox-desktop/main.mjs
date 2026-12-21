@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import { createTemplateSharing, shareErrorCode, shareErrorContext } from "./template-github.mjs";
 import { createTemplateHistory } from "./template-history.mjs";
+import { createTemplateSourceStore, inspectCommunityRepository, sourceUrls } from "./template-sources.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1432,7 +1433,7 @@ function readTemplateOAuthConfig() {
   return null;
 }
 
-function setupTemplateSharing() {
+function setupTemplateSharing(sourceStore) {
   const sessionPath = path.join(app.getPath("userData"), "github-template-session");
   const canEncrypt = () => safeStorage.isEncryptionAvailable() &&
     (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
@@ -1446,6 +1447,7 @@ function setupTemplateSharing() {
   return createTemplateSharing({
     config: readTemplateOAuthConfig(),
     historyStore: createTemplateHistory(path.join(app.getPath("userData"), "template-shares.json")),
+    sourceStore,
     appVersion: app.getVersion(),
     logo,
     fetch: (url, options) => electronNet.fetch(url, { ...options, credentials: "omit" }),
@@ -1487,8 +1489,9 @@ function setupWindowIpc() {
     const url = new URL(event.senderFrame.url);
     return isDev ? url.origin === new URL(UI_DEV_URL).origin : url.protocol === "dscrawler:" && url.hostname === "app";
   };
-  const templateSharing = setupTemplateSharing();
-  for (const action of ["status", "history", "refreshHistory", "updateTargets", "loadUpdate", "authorize", "cancelAuthorization", "disconnect", "prepare", "submit", "discard"]) {
+  const templateSourceStore = createTemplateSourceStore(path.join(app.getPath("userData"), "template-communities.json"));
+  const templateSharing = setupTemplateSharing(templateSourceStore);
+  for (const action of ["status", "history", "refreshHistory", "updateTargets", "loadUpdate", "repoCapabilities", "authorize", "cancelAuthorization", "disconnect", "prepare", "submit", "discard"]) {
     ipcMain.handle(`dscrawler:template-share-${action}`, async (event, ...args) => {
       if (!isDesktopMainFrame(event)) return { error: "not_available" };
       try {
@@ -1498,12 +1501,45 @@ function setupWindowIpc() {
       }
     });
   }
+  ipcMain.handle("dscrawler:template-sources-list", async (event) => {
+    if (!isDesktopMainFrame(event)) return { error: "not_available" };
+    try { return await templateSourceStore.list(); } catch (error) { return { error: shareErrorCode(error) }; }
+  });
+  ipcMain.handle("dscrawler:template-sources-set-active", async (event, sourceId) => {
+    if (!isDesktopMainFrame(event)) return { error: "not_available" };
+    try { return await templateSourceStore.setActive(sourceId); } catch (error) { return { error: shareErrorCode(error) }; }
+  });
+  ipcMain.handle("dscrawler:template-sources-save", async (event, input) => {
+    if (!isDesktopMainFrame(event)) return { error: "not_available" };
+    try { return await templateSourceStore.save(input); } catch (error) { return { error: shareErrorCode(error) }; }
+  });
+  ipcMain.handle("dscrawler:template-sources-remove", async (event, sourceId) => {
+    if (!isDesktopMainFrame(event)) return { error: "not_available" };
+    try { return await templateSourceStore.remove(sourceId); } catch (error) { return { error: shareErrorCode(error) }; }
+  });
+  ipcMain.handle("dscrawler:template-sources-inspect", async (event, repoInput, branch) => {
+    if (!isDesktopMainFrame(event)) return { error: "not_available" };
+    try {
+      const token = await templateSharing.currentAccessToken?.().catch(() => null);
+      return await inspectCommunityRepository({
+        fetch: (url, options) => electronNet.fetch(url, { ...options, credentials: "omit" }),
+        fetchDirect: globalThis.fetch,
+        repoInput,
+        branch,
+        token,
+      });
+    } catch (error) {
+      return { error: shareErrorCode(error), ...shareErrorContext(error) };
+    }
+  });
   templateSharing.resumePending();
   app.once("will-quit", () => templateSharing.dispose());
-  ipcMain.handle("dscrawler:template-community-index", async (event) => {
+  ipcMain.handle("dscrawler:template-community-index", async (event, sourceId) => {
     if (!isDesktopMainFrame(event)) return null;
     try {
-      const response = await electronNet.fetch("https://kolehank.github.io/dscrawler-templates/index.json", {
+      const source = await templateSourceStore.get(sourceId);
+      const { pagesIndex } = sourceUrls(source);
+      const response = await electronNet.fetch(pagesIndex, {
         credentials: "omit", redirect: "error", cache: "no-cache", signal: AbortSignal.timeout(6_000),
       });
       if (!response.ok) return null;
@@ -1512,14 +1548,17 @@ function setupWindowIpc() {
       return null;
     }
   });
-  ipcMain.handle("dscrawler:template-community-download", async (event, id, digest) => {
+  ipcMain.handle("dscrawler:template-community-download", async (event, id, digest, sourceId) => {
     if (!isDesktopMainFrame(event) || typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,95}$/i.test(id) ||
         typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return null;
-    const tag = `community-${id}--${digest}`;
     try {
-      const response = await electronNet.fetch(`https://github.com/kolehank/dscrawler-templates/releases/download/${tag}/workflow.gflow.json`, {
-        credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000),
-      });
+      const source = await templateSourceStore.get(sourceId);
+      if (!source.isOfficial) return null;
+      const tag = `community-${id}--${digest}`;
+      const response = await electronNet.fetch(
+        `https://github.com/${source.owner}/${source.repo}/releases/download/${tag}/workflow.gflow.json`,
+        { credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000) },
+      );
       const maxSize = 2 * 1024 * 1024;
       if (!response.ok || Number(response.headers.get("content-length")) > maxSize) return null;
       const bytes = Buffer.from(await response.arrayBuffer());

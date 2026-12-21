@@ -14,6 +14,7 @@
   "permissions": [
     "debugger",
     "tabs",
+    "tabGroups",
     "webNavigation",
     "storage",
     "alarms",

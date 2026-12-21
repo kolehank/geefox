@@ -109,9 +109,13 @@ class VirtualCDPServer:
         client: ExtensionClient,
         *,
         tab_open_mode: str = "background",
+        task_group_key: str | None = None,
+        task_group_title: str | None = None,
     ) -> None:
         self.client = client
         self.tab_open_mode = tab_open_mode
+        self.task_group_key = str(task_group_key or "").strip() or None
+        self.task_group_title = str(task_group_title or "").strip() or None
         self._server: Any = None
         self._ws_url: str | None = None
         self._connections: set[Any] = set()
@@ -174,6 +178,9 @@ class VirtualCDPServer:
             for tid in tab_ids:
                 with suppress(Exception):
                     await self.client.rpc("close_tab", {"tabId": tid}, timeout=5.0)
+        if self.task_group_key and self.client.is_connected:
+            with suppress(Exception):
+                await self.client.rpc("release_task_group", {"groupKey": self.task_group_key}, timeout=3.0)
 
         for conn in list(self._connections):
             with suppress(Exception):
@@ -521,15 +528,15 @@ class VirtualCDPServer:
                 reuse_auth = self.tab_open_mode == "authorized_first" and not self._used_authorized_once
                 self._used_authorized_once = True
                 active = self.tab_open_mode == "foreground"
-                created = await self.client.rpc(
-                    "create_tab",
-                    {
-                        "url": str(params.get("url") or "about:blank"),
-                        "active": active,
-                        "reuseAuthorized": reuse_auth,
-                    },
-                    timeout=25.0,
-                )
+                create_params: dict[str, Any] = {
+                    "url": str(params.get("url") or "about:blank"),
+                    "active": active,
+                    "reuseAuthorized": reuse_auth,
+                }
+                if self.task_group_key and self.task_group_title:
+                    create_params["groupKey"] = self.task_group_key
+                    create_params["groupTitle"] = self.task_group_title
+                created = await self.client.rpc("create_tab", create_params, timeout=25.0)
                 tab_id = int(created["tabId"])
                 target_id = str(created.get("targetId") or f"geefox_tab_{tab_id}")
                 info = {
@@ -752,6 +759,8 @@ class ExtensionBrowserProvider(BrowserProvider):
         *,
         extension_config: dict[str, Any] | None = None,
         executable_path: str | None = None,
+        task_group_key: str | None = None,
+        task_group_title: str | None = None,
     ) -> None:
         self.hub = hub
         cfg = normalize_extension_config(extension_config)
@@ -759,6 +768,8 @@ class ExtensionBrowserProvider(BrowserProvider):
         self.profile_directory = cfg["profileDirectory"]
         self.tab_open_mode = cfg["tabOpenMode"]
         self.executable_path = executable_path
+        self.task_group_key = str(task_group_key or "").strip() or None
+        self.task_group_title = str(task_group_title or "").strip() or None
         self._client: ExtensionClient | None = None
         self._cdp_server: VirtualCDPServer | None = None
         self._pw: Playwright | None = None
@@ -772,6 +783,8 @@ class ExtensionBrowserProvider(BrowserProvider):
             self.target_browser != other.target_browser
             or self.profile_directory != other.profile_directory
             or self.tab_open_mode != other.tab_open_mode
+            or self.task_group_key != other.task_group_key
+            or self.task_group_title != other.task_group_title
         ):
             return False
         return (
@@ -795,7 +808,12 @@ class ExtensionBrowserProvider(BrowserProvider):
             profile_directory=self.profile_directory,
             executable_path=self.executable_path,
         )
-        self._cdp_server = VirtualCDPServer(self._client, tab_open_mode=self.tab_open_mode)
+        self._cdp_server = VirtualCDPServer(
+            self._client,
+            tab_open_mode=self.tab_open_mode,
+            task_group_key=self.task_group_key,
+            task_group_title=self.task_group_title,
+        )
         ws_url = await self._cdp_server.start()
         if not self._client.is_connected or not self._cdp_server.is_running:
             await self.close()

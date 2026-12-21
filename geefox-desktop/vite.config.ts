@@ -44,6 +44,20 @@ export default defineConfig({
   build: {
     outDir: "dist-web",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, "/");
+          if (!normalized.includes("/node_modules/")) return;
+          if (normalized.includes("/node_modules/@flowgram.ai/")) return "vendor-flowgram";
+          if (normalized.includes("/node_modules/@arco-design/")) return "vendor-arco";
+          if (normalized.includes("/node_modules/lucide-react/")) return "vendor-lucide";
+          if (/\/node_modules\/(react|react-dom|scheduler|use-sync-external-store)\//.test(normalized)) {
+            return "vendor-react";
+          }
+        },
+      },
+    },
   },
   server: {
     port: 5174,

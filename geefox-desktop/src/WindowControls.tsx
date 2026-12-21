@@ -1,7 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { useI18n, type LanguagePreference } from "@/i18n";
-import type { TemplateSharingBridge } from "./templateSharingTypes";
+import type { TemplateSharingBridge, TemplateSourcesBridge } from "./templateSharingTypes";
 
 declare global {
   interface Window {
@@ -30,8 +30,9 @@ declare global {
       openExtensionFolder?: () => Promise<{ ok: true; path: string } | { error: string }>;
       openExternalUrl?: (url: string) => Promise<{ ok: true } | { error: string }>;
       templateSharing?: TemplateSharingBridge;
-      readTemplateCommunityIndex?: () => Promise<string | null>;
-      downloadCommunityTemplate?: (id: string, digest: string) => Promise<string | null>;
+      templateSources?: TemplateSourcesBridge;
+      readTemplateCommunityIndex?: (sourceId?: string) => Promise<string | null>;
+      downloadCommunityTemplate?: (id: string, digest: string, sourceId?: string) => Promise<string | null>;
       getUpdateRuntime?: () => Promise<{
         version: string;
         platform: string;

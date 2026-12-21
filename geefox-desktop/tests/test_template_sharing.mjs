@@ -358,7 +358,7 @@ async function checkSubmission(staleFork, icon) {
   const template = prepareTemplate({ ...exampleDraft(), icon });
   const upstream = "/repos/kolehank/dscrawler-templates";
   const fork = "/repos/template-author/dscrawler-templates";
-  const branch = "dscrawler-review-" + template.fingerprint;
+  const branch = "dscrawler-template-" + template.fingerprint;
   const pulls = `${upstream}/pulls?head=template-author%3A${branch}&state=all`;
   const missing = () => { throw Object.assign(new Error("not found"), { status: 404 }); };
   let pr = null;
@@ -374,6 +374,7 @@ async function checkSubmission(staleFork, icon) {
   let receiptReads = 0;
   const routes = {
     [`GET ${pulls}`]: () => pr ? [pr] : [],
+    [`GET ${upstream}/pulls?head=kolehank%3Adscrawler-template-${template.fingerprint}&state=all`]: () => [],
     [`GET ${upstream}/pulls?head=kolehank%3Adscrawler-review-${template.fingerprint}&state=all`]: () => [],
     [`GET ${upstream}/actions/workflows/template-submission.yml`]: () => ({ state: "active" }),
     [`GET ${upstream}/issues?creator=template-author&state=all&per_page=100&page=1`]: () => [],

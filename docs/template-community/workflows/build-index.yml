@@ -1,0 +1,124 @@
+name: Build Template Community Index
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "templates/**"
+      - "community.json"
+      - ".github/workflows/build-index.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build index.json
+        env:
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          node --input-type=module <<'EOF'
+          import { createHash } from "node:crypto";
+          import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+          import { execSync } from "node:child_process";
+
+          const commit = process.env.COMMIT;
+          const templateRoot = "templates";
+          const templates = [];
+
+          if (existsSync(templateRoot)) {
+            for (const id of readdirSync(templateRoot).sort()) {
+              const dir = `${templateRoot}/${id}`;
+              if (!statSync(dir).isDirectory()) continue;
+              const manifestPath = `${dir}/manifest.json`;
+              const workflowPath = `${dir}/workflow.gflow.json`;
+              if (!existsSync(manifestPath) || !existsSync(workflowPath)) continue;
+              try {
+                const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+                const workflowBytes = readFileSync(workflowPath);
+                const workflow = JSON.parse(workflowBytes.toString("utf8"));
+                if (manifest.id !== id || workflow?.version !== "1.0") continue;
+                const baseTree = execSync(`git rev-parse HEAD:${dir}`).toString("utf8").trim();
+                const workflowSha256 = createHash("sha256").update(workflowBytes).digest("hex");
+                const icon = manifest.icon && existsSync(`${dir}/${manifest.icon}`) ? manifest.icon : undefined;
+                const entry = {
+                  id: manifest.id,
+                  title: manifest.title,
+                  description: manifest.description ?? "",
+                  category: manifest.category ?? "other",
+                  author: manifest.author ?? process.env.OWNER,
+                  version: manifest.version ?? "1.0.0",
+                  ...(manifest.minimumDsCrawlerVersion && { minimumDsCrawlerVersion: manifest.minimumDsCrawlerVersion }),
+                  ...(icon && { icon }),
+                  baseTree,
+                  workflowSha256,
+                  ...(typeof manifest.fingerprint === "string" && { fingerprint: manifest.fingerprint }),
+                };
+                try {
+                  const publishedAt = execSync(`git log --diff-filter=A --follow --format=%cI -n 1 -- "${manifestPath}"`).toString("utf8").trim();
+                  if (publishedAt) entry.publishedAt = publishedAt;
+                  const updatedAt = execSync(`git log -1 --format=%cI -- "${dir}"`).toString("utf8").trim();
+                  if (updatedAt) entry.updatedAt = updatedAt;
+                } catch {}
+                templates.push(entry);
+              } catch (err) {
+                console.warn(`Skipping ${id}: ${err.message}`);
+              }
+            }
+          }
+
+          let meta;
+          if (existsSync("community.json")) {
+            try {
+              meta = JSON.parse(readFileSync("community.json", "utf8"));
+            } catch {}
+          }
+
+          const index = {
+            schemaVersion: 1,
+            repository: process.env.REPO,
+            commit,
+            ...(meta && { meta }),
+            templates,
+          };
+          writeFileSync("dist/index.json", JSON.stringify(index, null, 2) + "\n");
+          console.log(`Built dist/index.json with ${templates.length} templates for ${process.env.REPO}`);
+          EOF
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

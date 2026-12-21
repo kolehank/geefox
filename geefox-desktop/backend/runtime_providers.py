@@ -1343,6 +1343,8 @@ def create_provider_from_profile(
     pool: DesktopBrowserPool | None = None,
     data_dir: str | Path | None = None,
     extension_hub: Any = None,
+    task_group_key: str | None = None,
+    task_group_title: str | None = None,
 ) -> BrowserProvider:
     kind = str(profile.get("kind") or "local-chrome")
     if kind == "extension-bridge":
@@ -1356,6 +1358,8 @@ def create_provider_from_profile(
             extension_hub,
             extension_config=normalize_extension_config(raw_ext if isinstance(raw_ext, dict) else None),
             executable_path=configured or None,
+            task_group_key=task_group_key,
+            task_group_title=task_group_title,
         )
 
     configured = str(profile.get("executablePath") or "").strip()

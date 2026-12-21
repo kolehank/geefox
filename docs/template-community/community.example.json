@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "我的 DsCrawler 模板社区",
+  "description": "面向团队与开源用户的 DsCrawler 流程模板合集",
+  "homepage": "https://github.com/<owner>/<repo>",
+  "defaultPublishMode": "pr"
+}

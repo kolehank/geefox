@@ -564,6 +564,8 @@ async def execute_desktop_task(
         pool=browsers,
         data_dir=store.data_dir,
         extension_hub=extension_hub,
+        task_group_key=run_id,
+        task_group_title=str(record.get("ruleName") or workflow.name or "").strip() or run_id,
     )
     provider.validate()
     enabled_nodes = {node.id for node in workflow.nodes if not node.disabled}

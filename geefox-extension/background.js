@@ -12,9 +12,74 @@ let cachedPairing = null;
 let pendingWakeToken = null;
 let authorizedTabId = null;
 
-// tabId -> { tabId, targetId, ownedByGeeFox, attached }
+// tabId -> { tabId, targetId, ownedByGeeFox, attached, groupKey, groupTitle }
 const managedTabs = new Map();
 const pendingPopupTabIds = new Set();
+
+const TASK_GROUP_COLORS = ["blue", "cyan", "purple", "green", "orange", "pink", "yellow", "red"];
+// groupKey -> { groupId, title, color, windowId }
+const taskGroups = new Map();
+const groupLocks = new Map();
+let nextGroupColorIndex = 0;
+
+function formatTaskGroupTitle(rawTitle) {
+  const clean = String(rawTitle || "").trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  return clean.length > 48 ? `${clean.slice(0, 47)}…` : clean;
+}
+
+function nextTaskGroupColor() {
+  const color = TASK_GROUP_COLORS[nextGroupColorIndex % TASK_GROUP_COLORS.length];
+  nextGroupColorIndex += 1;
+  return color;
+}
+
+async function ensureTabInTaskGroup(tabId, groupKey, groupTitle, preferredWindowId = null) {
+  const key = String(groupKey || "").trim();
+  const title = formatTaskGroupTitle(groupTitle);
+  if (!key || !title || !chrome.tabs?.group || !chrome.tabGroups?.update) return;
+
+  const prevLock = groupLocks.get(key) || Promise.resolve();
+  const task = prevLock
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (!tab || typeof tab.id !== "number") return;
+        const windowId = typeof tab.windowId === "number" ? tab.windowId : preferredWindowId;
+
+        const existing = taskGroups.get(key);
+        if (existing && typeof existing.groupId === "number") {
+          try {
+            const gInfo = await chrome.tabGroups.get(existing.groupId);
+            if (gInfo && gInfo.windowId === windowId) {
+              await chrome.tabs.group({ groupId: existing.groupId, tabIds: [tab.id] });
+              return;
+            }
+          } catch {
+            // Group was removed or moved; recreate below.
+          }
+        }
+
+        const createProperties = typeof windowId === "number" ? { windowId } : undefined;
+        const groupId = await chrome.tabs.group({
+          tabIds: [tab.id],
+          ...(createProperties ? { createProperties } : {}),
+        });
+        const color = existing?.color || nextTaskGroupColor();
+        await chrome.tabGroups.update(groupId, { title, color });
+        taskGroups.set(key, { groupId, title, color, windowId: windowId ?? null });
+      } catch {
+        /* tab closed or browser restricted tabGroups; do not fail task */
+      }
+    });
+
+  groupLocks.set(key, task);
+  await task;
+  if (groupLocks.get(key) === task) {
+    groupLocks.delete(key);
+  }
+}
 
 function msg(key, subs, fallback = "") {
   try {
@@ -162,6 +227,8 @@ function disconnectWebSocket(clearPairing = false) {
 async function detachAllManagedTabs({ closeOwned = false } = {}) {
   const entries = Array.from(managedTabs.values());
   managedTabs.clear();
+  taskGroups.clear();
+  groupLocks.clear();
   for (const entry of entries) {
     try {
       if (entry.attached) {
@@ -185,9 +252,11 @@ function targetIdForTab(tabId) {
   return `geefox_tab_${tabId}`;
 }
 
-async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", title = "", windowId = 1 }) {
+async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", title = "", windowId = 1, groupKey = "", groupTitle = "" }) {
   const existing = managedTabs.get(tabId);
   if (existing && existing.attached) {
+    if (groupKey) existing.groupKey = groupKey;
+    if (groupTitle) existing.groupTitle = groupTitle;
     return {
       tabId,
       targetId: existing.targetId,
@@ -233,6 +302,8 @@ async function attachManagedTab(tabId, { ownedByGeeFox, url = "about:blank", tit
     targetId,
     ownedByGeeFox: Boolean(ownedByGeeFox),
     attached: true,
+    groupKey: String(groupKey || "").trim(),
+    groupTitle: String(groupTitle || "").trim(),
     url: String(tabInfo?.url || url || "about:blank"),
     title: String(tabInfo?.title || title || ""),
   });
@@ -331,6 +402,8 @@ async function handleBridgeRpc(method, params) {
       const targetUrl = typeof params?.url === "string" && params.url ? params.url : "about:blank";
       const active = Boolean(params?.active);
       const reuseAuthorized = Boolean(params?.reuseAuthorized);
+      const groupKey = typeof params?.groupKey === "string" ? params.groupKey.trim() : "";
+      const groupTitle = typeof params?.groupTitle === "string" ? params.groupTitle.trim() : "";
 
       if (reuseAuthorized && authorizedTabId !== null) {
         try {
@@ -341,9 +414,14 @@ async function handleBridgeRpc(method, params) {
               url: authTab.url || "about:blank",
               title: authTab.title || "",
               windowId: authTab.windowId || 1,
+              groupKey,
+              groupTitle,
             });
             if (targetUrl && targetUrl !== "about:blank" && authTab.url !== targetUrl) {
               await chrome.tabs.update(authTab.id, { url: targetUrl });
+            }
+            if (groupKey && groupTitle) {
+              await ensureTabInTaskGroup(attached.tabId, groupKey, groupTitle, attached.windowId);
             }
             return attached;
           }
@@ -376,12 +454,27 @@ async function handleBridgeRpc(method, params) {
       if (!tab || typeof tab.id !== "number") {
         throw new Error(lastTabErr?.message || msg("errCreateTabFailed", undefined, "浏览器未成功创建受控标签页。"));
       }
-      return await attachManagedTab(tab.id, {
+      const attached = await attachManagedTab(tab.id, {
         ownedByGeeFox: true,
         url: tab.url || targetUrl,
         title: tab.title || "",
         windowId: tab.windowId || 1,
+        groupKey,
+        groupTitle,
       });
+      if (groupKey && groupTitle) {
+        await ensureTabInTaskGroup(attached.tabId, groupKey, groupTitle, attached.windowId);
+      }
+      return attached;
+    }
+
+    case "release_task_group": {
+      const groupKey = typeof params?.groupKey === "string" ? params.groupKey.trim() : "";
+      if (groupKey) {
+        taskGroups.delete(groupKey);
+        groupLocks.delete(groupKey);
+      }
+      return { ok: true };
     }
 
     case "close_tab": {
@@ -796,6 +889,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (typeof tab?.title === "string" && tab.title) entry.title = tab.title;
 });
 
+chrome.tabGroups?.onRemoved?.addListener((group) => {
+  if (!group || typeof group.id !== "number") return;
+  for (const [key, entry] of taskGroups.entries()) {
+    if (entry.groupId === group.id) {
+      taskGroups.delete(key);
+    }
+  }
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (authorizedTabId === tabId) {
     authorizedTabId = null;
@@ -834,6 +936,9 @@ async function maybeAttachPopupTab(tabId, sourceTabId, url = "about:blank") {
     openerUrl = "";
   }
   if (!openerUrl || !sameOriginOrBlank(openerUrl, String(url || "about:blank"))) return;
+  const sourceEntry = managedTabs.get(sourceTabId);
+  const groupKey = sourceEntry?.groupKey || "";
+  const groupTitle = sourceEntry?.groupTitle || "";
   pendingPopupTabIds.add(tabId);
   try {
     const info = await attachManagedTab(tabId, {
@@ -841,7 +946,12 @@ async function maybeAttachPopupTab(tabId, sourceTabId, url = "about:blank") {
       url,
       title: "",
       windowId: 1,
+      groupKey,
+      groupTitle,
     });
+    if (groupKey && groupTitle) {
+      await ensureTabInTaskGroup(tabId, groupKey, groupTitle, info.windowId);
+    }
     sendWsMessage({
       type: "popup_attached",
       tabId,

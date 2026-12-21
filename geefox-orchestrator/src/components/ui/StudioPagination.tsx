@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { StudioSelect } from "./StudioSelect";
 
 export type PaginationToken = number | "jump-prev" | "jump-next";
 
@@ -32,6 +33,9 @@ export interface StudioPaginationProps {
   className?: string;
   as?: "footer" | "nav" | "div";
   hideControlsWhenSinglePage?: boolean;
+  pageSize?: number;
+  pageSizeOptions?: readonly number[];
+  onPageSizeChange?: (pageSize: number) => void;
 }
 
 export function StudioPagination({
@@ -47,6 +51,9 @@ export function StudioPagination({
   className = "",
   as = "footer",
   hideControlsWhenSinglePage = false,
+  pageSize,
+  pageSizeOptions = [10, 20, 50, 100],
+  onPageSizeChange,
 }: StudioPaginationProps) {
   const { t, tc } = useI18n();
   const safeTotal = Math.max(1, Math.floor(totalPages || 1));
@@ -102,6 +109,27 @@ export function StudioPagination({
 
       {showControls && (
         <div className="gf-pagination-controls">
+          {pageSize !== undefined && onPageSizeChange && (
+            <StudioSelect
+              className="gf-pagination-size-select"
+              aria-label={t("每页显示条数")}
+              value={String(pageSize)}
+              disabled={disabled}
+              onChange={(val) => {
+                const next = Number(val);
+                if (Number.isFinite(next) && next > 0 && next !== pageSize) {
+                  onPageSizeChange(next);
+                }
+              }}
+            >
+              {pageSizeOptions.map((size) => (
+                <StudioSelect.Option key={size} value={String(size)}>
+                  {t("{size} 条/页", { size })}
+                </StudioSelect.Option>
+              ))}
+            </StudioSelect>
+          )}
+
           <button
             type="button"
             className="gf-pagination-btn gf-pagination-nav"
@@ -179,32 +207,30 @@ export function StudioPagination({
             <ChevronRight size={14} aria-hidden="true" />
           </button>
 
-          {safeTotal > 1 && (
-            <label className="gf-pagination-jumper">
-              <span>{t("跳至")}</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                className="gf-pagination-jump-input"
-                aria-label={t("跳转页码")}
-                placeholder={String(safePage)}
-                value={jumpDraft}
-                disabled={disabled}
-                onChange={(e) => setJumpDraft(e.target.value.replace(/\D+/g, ""))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitJump();
-                  } else if (e.key === "Escape") {
-                    setJumpDraft("");
-                    e.currentTarget.blur();
-                  }
-                }}
-                onBlur={commitJump}
-              />
-              {jumpPageSuffix && <span>{jumpPageSuffix}</span>}
-            </label>
-          )}
+          <label className="gf-pagination-jumper">
+            <span>{t("跳至")}</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              className="gf-pagination-jump-input"
+              aria-label={t("跳转页码")}
+              placeholder={String(safePage)}
+              value={jumpDraft}
+              disabled={disabled}
+              onChange={(e) => setJumpDraft(e.target.value.replace(/\D+/g, ""))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitJump();
+                } else if (e.key === "Escape") {
+                  setJumpDraft("");
+                  e.currentTarget.blur();
+                }
+              }}
+              onBlur={commitJump}
+            />
+            {jumpPageSuffix && <span>{jumpPageSuffix}</span>}
+          </label>
         </div>
       )}
     </Root>

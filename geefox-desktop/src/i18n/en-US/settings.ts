@@ -265,6 +265,7 @@ export const DESKTOP_SETTINGS_EN_US: Record<string, string> = {
   "导出流程": "Export workflow",
   "Agent 正在编排中，暂不可删除": "Cannot delete while Agent is authoring",
   "删除流程": "Delete workflow",
+  "删除社区源": "Remove source",
   "{count} 个节点": "{count} nodes",
   "最近执行: {time}": "Last run: {time}",
   "尚未执行": "Never run",

@@ -859,3 +859,22 @@ def test_extension_manifest_icons_are_brand_assets_of_declared_sizes() -> None:
     # The old GeeFox fox icon must not remain referenced by the extension.
     popup = (ext_dir / "popup.html").read_text(encoding="utf-8")
     assert 'src="icons/icon48.png"' in popup
+
+
+def test_extension_provider_receives_task_group_for_tab_grouping() -> None:
+    from backend.runtime_providers import create_provider_from_profile
+
+    provider = create_provider_from_profile(
+        {"kind": "extension-bridge", "extensionConfig": {"targetBrowser": "chrome"}},
+        task_group_key="run_group_1",
+        task_group_title="Hacker News 采集",
+    )
+    assert provider.kind == "extension-bridge"
+    assert provider.task_group_key == "run_group_1"
+    assert provider.task_group_title == "Hacker News 采集"
+    pooled = create_provider_from_profile(
+        {"kind": "extension-bridge", "extensionConfig": {}},
+        task_group_key="run_group_1",
+        task_group_title="Other title",
+    )
+    assert not provider.can_reuse_for(pooled)

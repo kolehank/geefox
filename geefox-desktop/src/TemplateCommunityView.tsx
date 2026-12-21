@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { BookOpen, CalendarDays, CircleAlert, Download, ExternalLink, Github, Layers, LoaderCircle, RefreshCw, Search, Waypoints } from "lucide-react";
+import { BookOpen, CalendarDays, CircleAlert, Download, ExternalLink, Github, Layers, RefreshCw, Search, Settings2, Waypoints } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -9,30 +9,53 @@ import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useI18n } from "@/i18n";
 import type { GFlowWorkflow } from "@/protocol/types";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { DesktopCardGridSkeleton } from "./components/DesktopLoading";
 import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { TemplateCommunityCard, TemplateCoverImage } from "./TemplateCommunityCard";
 import { compareVersions } from "./updatePreferences";
 import {
-  downloadTemplateWorkflow, loadTemplateCatalog, loadTemplateInstructions, loadTemplateWorkflow, rawTemplateFile,
-  readCachedTemplateCatalog, searchCommunityTemplates, templateSource, TEMPLATE_REPOSITORY, type CommunityTemplate, type TemplateSort,
+  downloadTemplateWorkflow,
+  loadTemplateCatalog,
+  loadTemplateInstructions,
+  loadTemplateWorkflow,
+  OFFICIAL_COMMUNITY_SOURCE,
+  OFFICIAL_SELF_HOST_GUIDE_URL,
+  rawTemplateFile,
+  readCachedTemplateCatalog,
+  searchCommunityTemplates,
+  sourceRepositoryUrl,
+  templateSource,
+  type CommunityMeta,
+  type CommunityTemplate,
+  type TemplateSort,
 } from "./templateCommunity";
-import { templateCategoryLabel } from "./templateSharingTypes";
+import { templateCategoryLabel, type TemplateCommunitySource } from "./templateSharingTypes";
 
 const PAGE_SIZE = 12;
 
-function CatalogCard({ template, commit, onOpen }: { template: CommunityTemplate; commit: string; onOpen: () => void }) {
+function CatalogCard({
+  source,
+  template,
+  commit,
+  onOpen,
+}: {
+  source: TemplateCommunitySource;
+  template: CommunityTemplate;
+  commit: string;
+  onOpen: () => void;
+}) {
   const { t } = useI18n();
   const [needsWorkflow, setNeedsWorkflow] = useState(!template.icon);
   const [workflow, setWorkflow] = useState<GFlowWorkflow | null>();
   useEffect(() => {
     if (!needsWorkflow) return;
     const controller = new AbortController();
-    void loadTemplateWorkflow(commit, template.id, controller.signal)
+    void loadTemplateWorkflow(commit, template.id, controller.signal, source)
       .then((value) => { if (!controller.signal.aborted) setWorkflow(value); })
       .catch(() => { if (!controller.signal.aborted) setWorkflow(null); });
     return () => controller.abort();
-  }, [commit, needsWorkflow, template.id]);
-  const icon = template.icon ? rawTemplateFile(commit, template.id, template.icon) : undefined;
+  }, [commit, needsWorkflow, source, template.id]);
+  const icon = template.icon ? rawTemplateFile(commit, template.id, template.icon, source) : undefined;
   return <TemplateCommunityCard title={template.title} description={template.description}
     category={t(templateCategoryLabel(template.category))} author={template.author} icon={icon}
     workflow={workflow ?? undefined} loadingWorkflow={needsWorkflow && workflow === undefined}
@@ -40,7 +63,16 @@ function CatalogCard({ template, commit, onOpen }: { template: CommunityTemplate
     onOpen={onOpen} onIconError={() => setNeedsWorkflow(true)} />;
 }
 
-function TemplateDetailsModal({ commit, template, currentVersion, onOpenExternal, onUse, onClose }: {
+function TemplateDetailsModal({
+  source,
+  commit,
+  template,
+  currentVersion,
+  onOpenExternal,
+  onUse,
+  onClose,
+}: {
+  source: TemplateCommunitySource;
   commit: string;
   template: CommunityTemplate;
   currentVersion: string;
@@ -58,17 +90,17 @@ function TemplateDetailsModal({ commit, template, currentVersion, onOpenExternal
     const controller = new AbortController();
     setWorkflow(undefined);
     setInstructions(undefined);
-    void loadTemplateWorkflow(commit, template.id, controller.signal)
+    void loadTemplateWorkflow(commit, template.id, controller.signal, source)
       .then((result) => { if (!controller.signal.aborted) setWorkflow(result); })
       .catch(() => { if (!controller.signal.aborted) setWorkflow(null); });
-    void loadTemplateInstructions(commit, template, controller.signal)
+    void loadTemplateInstructions(commit, template, controller.signal, source)
       .then((result) => { if (!controller.signal.aborted) setInstructions(result); })
       .catch(() => { if (!controller.signal.aborted) setInstructions(null); });
     return () => controller.abort();
-  }, [commit, retry, template]);
+  }, [commit, retry, source, template]);
 
-  const source = templateSource(commit, template.id);
-  const icon = template.icon ? rawTemplateFile(commit, template.id, template.icon) : undefined;
+  const sourceUrl = templateSource(commit, template.id, source);
+  const icon = template.icon ? rawTemplateFile(commit, template.id, template.icon, source) : undefined;
   const cover = icon !== failedIcon ? icon : undefined;
   const isCompatible = !template.minimumDsCrawlerVersion || compareVersions(currentVersion, template.minimumDsCrawlerVersion) >= 0;
 
@@ -77,14 +109,14 @@ function TemplateDetailsModal({ commit, template, currentVersion, onOpenExternal
       focusLock autoFocus closable={!using} escToExit={!using} maskClosable={!using}
       onCancel={() => { if (!using) onClose(); }}
       footer={<div className="desktop-template-community-modal-actions">
-        <StudioButton className="studio-button" disabled={using} onClick={() => onOpenExternal(source)}>
+        <StudioButton className="studio-button" disabled={using} onClick={() => onOpenExternal(sourceUrl)}>
           <Github size={15} />{t("查看 GitHub 源文件")}
         </StudioButton>
         <StudioButton className="studio-button primary-button" disabled={!workflow || !isCompatible || using}
           onClick={async () => {
             if (!workflow || using) return;
             setUsing(true);
-            try { await onUse(await downloadTemplateWorkflow(template) ?? workflow); }
+            try { await onUse(await downloadTemplateWorkflow(template, source) ?? workflow); }
             finally { setUsing(false); }
           }}>
           {using ? t("正在导入模板…") : t("使用模板")}
@@ -156,21 +188,42 @@ function TemplateDetailsModal({ commit, template, currentVersion, onOpenExternal
   );
 }
 
-function CommunityIntroModal({ onClose, onOpenExternal }: { onClose: () => void; onOpenExternal: (url: string) => void }) {
+function CommunityIntroModal({
+  source,
+  meta,
+  onClose,
+  onOpenExternal,
+}: {
+  source: TemplateCommunitySource;
+  meta?: CommunityMeta;
+  onClose: () => void;
+  onOpenExternal: (url: string) => void;
+}) {
   const { t } = useI18n();
+  const repoUrl = sourceRepositoryUrl(source);
+  const displayName = source.isOfficial ? t("模板社区") : (meta?.name || source.name);
+  const description = source.isOfficial
+    ? t("DsCrawler模板社区是一个开源共享的流程模板社区，您可以在这里查找符合您需求的模板并直接使用，也可以向他人分享您设计的流程模板，展现您高超的技术，让我们乐于分享，让社区生态更加丰富！")
+    : (meta?.description || source.description || t("当前正在浏览第三方 GitHub 模板社区仓库：{repo}。", { repo: `${source.owner}/${source.repo}` }));
   return (
     <Modal visible title={t("社区简介")} className="workbench-modal desktop-template-community-modal"
       focusLock autoFocus onCancel={onClose}
       footer={<div className="desktop-template-community-modal-actions">
-        <StudioButton className="studio-button" onClick={() => onOpenExternal(TEMPLATE_REPOSITORY)}>
+        <StudioButton className="studio-button" onClick={() => onOpenExternal(OFFICIAL_SELF_HOST_GUIDE_URL)}>
+          <BookOpen size={15} />{t("搭建社区指南")}
+        </StudioButton>
+        <StudioButton className="studio-button" onClick={() => onOpenExternal(repoUrl)}>
           <ExternalLink size={15} />{t("访问 GitHub 模板仓库")}
         </StudioButton>
         <StudioButton className="studio-button primary-button" onClick={onClose}>{t("完成")}</StudioButton>
       </div>}>
       <div className="desktop-template-community-modal-body">
         <section className="desktop-template-detail-section">
-          <h3>{t("模板社区")}</h3>
-          <p>{t("DsCrawler模板社区是一个开源共享的流程模板社区，您可以在这里查找符合您需求的模板并直接使用，也可以向他人分享您设计的流程模板，展现您高超的技术，让我们乐于分享，让社区生态更加丰富！")}</p>
+          <h3>{displayName}</h3>
+          <p>{description}</p>
+          {!source.isOfficial && (
+            <p className="desktop-template-community-hint">{t("仓库地址：{repo}", { repo: `${source.owner}/${source.repo}${source.branch ? ` @ ${source.branch}` : ""}` })}</p>
+          )}
         </section>
         <section className="desktop-template-detail-section">
           <h3>{t("使用模板")}</h3>
@@ -178,22 +231,39 @@ function CommunityIntroModal({ onClose, onOpenExternal }: { onClose: () => void;
         </section>
         <section className="desktop-template-detail-section">
           <h3>{t("贡献模板")}</h3>
-          <p>{t("若您想要分享您的流程模板，您可在流程管理或流程编排中选择「分享为模板」，确认分享后会提交审核。审核通过并合并后，模板会显示在社区中供他人使用。")}</p>
-            <p>{t("发布新版时，可从「我的分享」点击「更新模板」，或直接分享已关联流程的最新修改。")}</p>
+          {source.isOfficial ? (
+            <>
+              <p>{t("若您想要分享您的流程模板，您可在流程管理或流程编排中选择「分享为模板」，确认分享后会提交审核。审核通过并合并后，模板会显示在社区中供他人使用。")}</p>
+              <p>{t("发布新版时，可从「我的分享」点击「更新模板」，或直接分享已关联流程的最新修改。")}</p>
+            </>
+          ) : (
+            <p>{t("授权 GitHub 账号后，您可以直接向当前第三方社区源分享或更新模板。无写入权限时将自动通过 Fork 提交 PR；拥有写入权限时还可切换为直接发布到主分支。")}</p>
+          )}
         </section>
       </div>
     </Modal>
   );
 }
 
-export default function TemplateCommunityView({ currentVersion, onOpenExternal, onOpenMyShares, onUse }: {
+export default function TemplateCommunityView({
+  currentVersion,
+  activeSource = OFFICIAL_COMMUNITY_SOURCE,
+  refreshTick = 0,
+  onOpenManageSources,
+  onOpenExternal,
+  onOpenMyShares,
+  onUse,
+}: {
   currentVersion: string;
+  activeSource?: TemplateCommunitySource;
+  refreshTick?: number;
+  onOpenManageSources?: () => void;
   onOpenExternal: (url: string) => void;
   onOpenMyShares: () => void;
   onUse: (workflow: GFlowWorkflow) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [catalog, setCatalog] = useState(readCachedTemplateCatalog);
+  const [catalog, setCatalog] = useState(() => readCachedTemplateCatalog(activeSource));
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [retry, setRetry] = useState(0);
   const [dialog, setDialog] = useState<{ kind: "intro" } | { kind: "details"; commit: string; template: CommunityTemplate } | null>(null);
@@ -206,13 +276,21 @@ export default function TemplateCommunityView({ currentVersion, onOpenExternal, 
   const loading = status === "loading";
 
   useEffect(() => {
+    setCatalog(readCachedTemplateCatalog(activeSource));
+    setQuery("");
+    setCategory("all");
+    setPage(1);
+    setDialog(null);
+  }, [activeSource.id, activeSource.owner, activeSource.repo, activeSource.branch]);
+
+  useEffect(() => {
     let controller: AbortController;
     function refresh() {
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
       setStatus("loading");
-      void loadTemplateCatalog(signal).then((result) => {
+      void loadTemplateCatalog(signal, activeSource).then((result) => {
         if (signal.aborted) return;
         setCatalog(result);
         setStatus("ready");
@@ -224,7 +302,7 @@ export default function TemplateCommunityView({ currentVersion, onOpenExternal, 
       controller.abort();
       window.removeEventListener("focus", refresh);
     };
-  }, [retry]);
+  }, [retry, refreshTick, activeSource]);
 
   const templates = catalog?.templates ?? [];
   const categories = [...new Set(templates.map(({ category }) => category))];
@@ -240,8 +318,18 @@ export default function TemplateCommunityView({ currentVersion, onOpenExternal, 
 
   return (
     <section className="desktop-page-view desktop-rules-view desktop-template-community" aria-label={t("模板社区")}>
-      <DesktopPageHeading title={t("模板社区")} description={t("发现并使用社区分享的流程模板。")}>
+      <DesktopPageHeading
+        title={t("模板社区")}
+        description={activeSource.isOfficial
+          ? t("发现并使用社区分享的流程模板。")
+          : t("当前社区源：{repo}", { repo: `${activeSource.owner}/${activeSource.repo}` })}
+      >
         <div className="desktop-community-heading-actions">
+          {onOpenManageSources && (
+            <StudioButton className="studio-button" onClick={onOpenManageSources} title={t("管理社区源")}>
+              <Settings2 size={15} aria-hidden="true" />{t("社区源")}
+            </StudioButton>
+          )}
           <StudioButton className="studio-button" onClick={() => setDialog({ kind: "intro" })}>{t("社区简介")}</StudioButton>
           <StudioButton className="studio-button" onClick={onOpenMyShares}>{t("我的分享")}</StudioButton>
           <StudioButton className="studio-button primary-button" onClick={refreshCatalog} disabled={loading} aria-busy={loading}>
@@ -272,23 +360,29 @@ export default function TemplateCommunityView({ currentVersion, onOpenExternal, 
           <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton>
         </div>}
         <div className="desktop-rules-grid" ref={grid} role="region" tabIndex={0} aria-label={t("模板列表")}>
-          {visible.length === 0 && <div className="desktop-rules-empty desktop-template-community-empty" role="status">
-            {status === "loading" && !catalog
-              ? <><LoaderCircle size={16} className="motion-safe:animate-spin" />{t("正在加载模板社区…")}</>
-              : status === "error" && !catalog
-                ? <>{t("暂时无法加载模板社区。")} <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton></>
-                : t(templates.length ? "没有匹配的模板。" : "社区暂无已发布的模板。")}
-          </div>}
-          {catalog && visible.map((template) => <CatalogCard key={`${catalog.commit}:${template.id}`} commit={catalog.commit}
-            template={template} onOpen={() => setDialog({ kind: "details", commit: catalog.commit, template })} />)}
+          {status === "loading" && !catalog ? (
+            <DesktopCardGridSkeleton count={6} />
+          ) : (
+            <>
+              {visible.length === 0 && <div className="desktop-rules-empty desktop-template-community-empty" role="status">
+                {status === "error" && !catalog
+                  ? <>{t("暂时无法加载模板社区。")} <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton></>
+                  : t(templates.length ? "没有匹配的模板。" : "社区暂无已发布的模板。")}
+              </div>}
+              {catalog && visible.map((template) => <CatalogCard key={`${activeSource.id}:${catalog.commit}:${template.id}`}
+                source={activeSource} commit={catalog.commit}
+                template={template} onOpen={() => setDialog({ kind: "details", commit: catalog.commit, template })} />)}
+            </>
+          )}
         </div>
-        {lastPage > 1 && <StudioPagination as="footer" className="desktop-pagination" ariaLabel={t("模板分页")}
+        <StudioPagination as="footer" className="desktop-pagination" ariaLabel={t("模板分页")}
           page={currentPage} totalPages={lastPage} totalItems={filtered.length} itemUnit={t("个模板")}
-          onPageChange={setPage} />}
+          onPageChange={setPage} />
       </div>
-      {dialog?.kind === "details" && <TemplateDetailsModal commit={dialog.commit} template={dialog.template}
+      {dialog?.kind === "details" && <TemplateDetailsModal source={activeSource} commit={dialog.commit} template={dialog.template}
         currentVersion={currentVersion} onUse={onUse} onOpenExternal={onOpenExternal} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "intro" && <CommunityIntroModal onOpenExternal={onOpenExternal} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "intro" && <CommunityIntroModal source={activeSource} meta={catalog?.meta}
+        onOpenExternal={onOpenExternal} onClose={() => setDialog(null)} />}
     </section>
   );
 }

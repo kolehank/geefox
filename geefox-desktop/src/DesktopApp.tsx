@@ -11,7 +11,9 @@ import { watchServiceHealth, type DesktopService } from "./serviceHealth";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
 import { ShareTemplateModal } from "./ShareTemplateModal";
 import { MyTemplateSharesModal } from "./MyTemplateSharesModal";
-import { TEMPLATE_COMMUNITY_ENABLED } from "./templateCommunity";
+import { TemplateCommunitySourcesModal } from "./components/TemplateCommunitySourcesModal";
+import { invalidateTemplateCatalogCache, OFFICIAL_COMMUNITY_SOURCE, OFFICIAL_SOURCE_ID, TEMPLATE_COMMUNITY_ENABLED } from "./templateCommunity";
+import type { TemplateCommunitySourceState } from "./templateSharingTypes";
 import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
 import { setActiveLanguagePreference, syncLocaleFromEnvironment, t, translateRuntimeMessage, useI18n, type LanguagePreference } from "@/i18n";
@@ -243,8 +245,30 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       : { state: "success", title: SETTINGS_SAVED_TITLE };
   });
   const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
-  const [shareDialog, setShareDialog] = useState<{ workflow?: GFlowWorkflow; templateId?: string } | null>(null);
+  const [shareDialog, setShareDialog] = useState<{ workflow?: GFlowWorkflow; templateId?: string; sourceId?: string } | null>(null);
   const [mySharesOpen, setMySharesOpen] = useState(false);
+  const [mySharesSourceId, setMySharesSourceId] = useState<string | undefined>(undefined);
+  const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
+  const [communityRefreshTick, setCommunityRefreshTick] = useState(0);
+  const [communitySourcesState, setCommunitySourcesState] = useState<TemplateCommunitySourceState>({
+    activeSourceId: OFFICIAL_SOURCE_ID,
+    sources: [OFFICIAL_COMMUNITY_SOURCE],
+  });
+  const activeCommunitySource =
+    communitySourcesState.sources.find((item) => item.id === communitySourcesState.activeSourceId)
+    ?? OFFICIAL_COMMUNITY_SOURCE;
+
+  useEffect(() => {
+    const bridge = window.dsCrawlerDesktop?.templateSources;
+    if (!bridge) return;
+    let alive = true;
+    void bridge.list().then((result) => {
+      if (alive && !("error" in result) && Array.isArray(result.sources) && result.sources.length) {
+        setCommunitySourcesState(result);
+      }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const openShareTemplate = (workflow: GFlowWorkflow) => setShareDialog({ workflow: structuredClone(workflow) });
   useEffect(() => {
     if (migrationNotice) clearDataMigrationNotice();
@@ -2011,8 +2035,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             {navTab === "community" && <Suspense fallback={
               <p role="status" className="desktop-rules-empty">{t("正在加载模板社区…")}</p>
             }>
-              <TemplateCommunityView currentVersion={updateRuntime.version} onUse={handleUseTemplate}
-                onOpenMyShares={() => setMySharesOpen(true)}
+              <TemplateCommunityView
+                currentVersion={updateRuntime.version}
+                activeSource={activeCommunitySource}
+                refreshTick={communityRefreshTick}
+                onOpenManageSources={() => setSourcesModalOpen(true)}
+                onUse={handleUseTemplate}
+                onOpenMyShares={() => {
+                  setMySharesSourceId(activeCommunitySource.id);
+                  setMySharesOpen(true);
+                }}
                 onOpenExternal={(url) => void openExternalSafe(url)} />
             </Suspense>}
 
@@ -2459,11 +2491,43 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         />
       )}
       {shareDialog && <ShareTemplateModal workflow={shareDialog.workflow} initialTemplateId={shareDialog.templateId}
-        localRules={displayRules} onClose={() => setShareDialog(null)}
-        onOpenHistory={() => setMySharesOpen(true)} />}
-      {mySharesOpen && <MyTemplateSharesModal onClose={() => setMySharesOpen(false)}
-        onUpdate={(templateId) => { setMySharesOpen(false); setShareDialog({ templateId }); }}
+        localRules={displayRules}
+        sources={communitySourcesState.sources}
+        activeSource={
+          communitySourcesState.sources.find((item) => item.id === shareDialog.sourceId)
+          ?? activeCommunitySource
+        }
+        onPublished={(source) => {
+          invalidateTemplateCatalogCache(source);
+          setCommunityRefreshTick((value) => value + 1);
+        }}
+        onClose={() => setShareDialog(null)}
+        onOpenHistory={(sourceId) => {
+          setMySharesSourceId(sourceId ?? activeCommunitySource.id);
+          setMySharesOpen(true);
+        }} />}
+      {mySharesOpen && <MyTemplateSharesModal
+        sources={communitySourcesState.sources}
+        activeSource={
+          communitySourcesState.sources.find((item) => item.id === mySharesSourceId)
+          ?? activeCommunitySource
+        }
+        onSelectSource={setMySharesSourceId}
+        onClose={() => setMySharesOpen(false)}
+        onUpdate={(templateId, sourceId) => {
+          setMySharesOpen(false);
+          setShareDialog({ templateId, sourceId });
+        }}
         onOpenExternal={(url) => void openExternalSafe(url)} />}
+      {sourcesModalOpen && (
+        <TemplateCommunitySourcesModal
+          sources={communitySourcesState.sources}
+          activeSourceId={communitySourcesState.activeSourceId}
+          onStateChange={(next) => setCommunitySourcesState(next)}
+          onOpenExternal={(url) => void openExternalSafe(url)}
+          onClose={() => setSourcesModalOpen(false)}
+        />
+      )}
       <StudioTooltipLayer />
     </>
   );

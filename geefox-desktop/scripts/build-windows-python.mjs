@@ -119,7 +119,7 @@ async function buildTargetBundle(target, requirementsPath, dryRun) {
     ].join("\r\n"));
 
     const python = path.join(bundle, "python.exe");
-    run("uv", [
+    const uvInstallArgs = [
       "pip", "install",
       "--target", packages,
       "--python-version", PYTHON_VERSION,
@@ -128,24 +128,35 @@ async function buildTargetBundle(target, requirementsPath, dryRun) {
       "--require-hashes",
       "--no-deps",
       "--requirement", requirementsPath,
-    ]);
+    ];
+    run("uv", uvInstallArgs);
+
+    const playwrightNodeExe = path.join(packages, "playwright", "driver", "node.exe");
+    if (!fs.existsSync(playwrightNodeExe)) {
+      console.warn(`[build-windows-python] Missing ${playwrightNodeExe}; refreshing playwright wheel from cache...`);
+      run("uv", [
+        ...uvInstallArgs,
+        "--refresh-package", "playwright",
+        "--reinstall-package", "playwright",
+      ]);
+    }
+
+    for (const requiredPath of [
+      python,
+      path.join(bundle, "python313._pth"),
+      path.join(packages, "fastapi"),
+      playwrightNodeExe,
+    ]) {
+      if (!fs.existsSync(requiredPath)) {
+        throw new Error(`Windows Python bundle validation failed; missing ${requiredPath}`);
+      }
+    }
 
     if (process.arch === target.arch) {
       run(python, [
         "-X", "utf8", "-I", "-B", "-c",
-        "import fastapi, httpx, jmespath, openai, playwright.async_api, pymysql, pg8000, redis, socksio, sqlite3, uvicorn, websockets",
+        "import fastapi, httpx, jmespath, openai, playwright.async_api, pymysql, pg8000, redis, socksio, sqlite3, uvicorn, websockets; from playwright._impl._driver import compute_driver_executable; compute_driver_executable()",
       ]);
-    } else {
-      for (const requiredPath of [
-        python,
-        path.join(bundle, "python313._pth"),
-        path.join(packages, "fastapi"),
-        path.join(packages, "playwright", "driver", "node.exe"),
-      ]) {
-        if (!fs.existsSync(requiredPath)) {
-          throw new Error(`Cross-arch bundle validation failed; missing ${requiredPath}`);
-        }
-      }
     }
 
     const output = path.join(build, target.outputName);

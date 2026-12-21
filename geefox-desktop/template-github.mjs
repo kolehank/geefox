@@ -2,19 +2,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { TemplateShareError, prepareTemplate, templateFiles, workflowFingerprint } from "./template-package.mjs";
-import { readSubmissionResult, requestSubmission, requireSubmissionService, submissionIssuePage } from "./template-intake.mjs";
+import { hasSubmissionService, readSubmissionResult, requestSubmission, requireSubmissionService, submissionIssuePage } from "./template-intake.mjs";
+import { OFFICIAL_COMMUNITY_SOURCE, sourceUrls } from "./template-sources.mjs";
 import { catalogFingerprint, directorySha, gitTreeForFiles, ownedCatalog, prepareUpdate, readUpdateBase, TEMPLATE_ID } from "./template-update.mjs";
 
-const OWNER = "kolehank";
-const REPOSITORY = "dscrawler-templates";
-const UPSTREAM = `/repos/${OWNER}/${REPOSITORY}`;
 const API_HOST = "https://api.github.com";
 const OAUTH_HOST = "https://github.com";
 const CALLBACK_PATH = "/oauth/callback";
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
 const REPO_NAME = /^[a-z\d_.-]+$/i;
+const COMMIT_SHA = /^[a-f\d]{40}$/;
 const AUTH_TIMEOUT = 180_000;
 const FETCH_TIMEOUT = 15_000;
+
+function resolveTarget(target) {
+  return sourceUrls(target ?? OFFICIAL_COMMUNITY_SOURCE);
+}
 
 class GitHubError extends Error {
   constructor(response, method, path) {
@@ -293,8 +296,9 @@ function verifiedAccount(user) {
 }
 
 function verifiedFork(repo, upstream, account) {
-  if (!repo?.fork || repo.private || repo.owner?.id !== account.id ||
-      (repo.parent?.id !== upstream.id && repo.source?.id !== upstream.id) ||
+  const sameNetwork = repo.parent?.id === upstream.id || repo.source?.id === upstream.id ||
+    (Number.isSafeInteger(upstream.source?.id) && repo.source?.id === upstream.source.id);
+  if (!repo?.fork || repo.private || repo.owner?.id !== account.id || !sameNetwork ||
       typeof repo.name !== "string" || !REPO_NAME.test(repo.name)) {
     throw new TemplateShareError("fork_conflict");
   }
@@ -304,12 +308,13 @@ function verifiedFork(repo, upstream, account) {
   return { path: `/repos/${account.login}/${repo.name}`, defaultBranch: repo.default_branch };
 }
 
-async function ensureFork(request, upstream, account, previous) {
-  const defaultPath = `/repos/${account.login}/${REPOSITORY}`;
+async function ensureFork(request, upstream, account, previous, target) {
+  const resolved = resolveTarget(target);
+  const defaultPath = `/repos/${account.login}/${resolved.repo}`;
   if (previous) return verifiedFork(previous, upstream, account);
   let created;
   try {
-    created = await request(UPSTREAM + "/forks", { method: "POST", body: { default_branch_only: true } });
+    created = await request(resolved.api + "/forks", { method: "POST", body: { default_branch_only: true } });
   } catch (error) {
     if (error.status !== 422) throw error;
     const existing = await getIfExists(request, defaultPath);
@@ -326,34 +331,37 @@ async function ensureFork(request, upstream, account, previous) {
   throw new TemplateShareError("fork_pending");
 }
 
-function prResult(pr) {
+function prResult(pr, target) {
+  const resolved = resolveTarget(target);
   if (!Number.isSafeInteger(pr?.number) || pr.number < 1) throw new TemplateShareError("github_failed");
   return {
     state: pr.merged_at ? "published" : pr.state === "closed" ? "closed" : "pending",
     existing: true, prNumber: pr.number,
-    url: `${OAUTH_HOST}/${OWNER}/${REPOSITORY}/pull/${pr.number}`,
+    url: `${resolved.web}/pull/${pr.number}`,
   };
 }
 
-async function upstreamBase(request, upstream) {
-  const tip = (await request(`${UPSTREAM}/branches/${encodeURIComponent(upstream.default_branch)}`))?.commit;
-  if (!/^[a-f\d]{40}$/.test(tip?.sha) || !/^[a-f\d]{40}$/.test(tip?.commit?.tree?.sha)) {
+async function upstreamBase(request, upstream, target) {
+  const resolved = resolveTarget(target);
+  const tip = (await request(`${resolved.api}/branches/${encodeURIComponent(upstream.default_branch)}`))?.commit;
+  if (!COMMIT_SHA.test(tip?.sha) || !COMMIT_SHA.test(tip?.commit?.tree?.sha)) {
     throw new TemplateShareError("upstream_unavailable");
   }
   return { parent: tip.sha, tree: tip.commit.tree.sha };
 }
 
 // GitHub can read upstream objects across a fork network before it allows writes referencing them.
-async function withSyncedBase(request, upstream, account, fork, write) {
+async function withSyncedBase(request, upstream, account, fork, write, target) {
+  const resolved = resolveTarget(target);
   if (!fork.defaultBranch) throw new TemplateShareError("fork_pending");
   const compare = [
-    `${OWNER}:${upstream.default_branch}`, `${account.login}:${fork.defaultBranch}`,
+    `${resolved.owner}:${upstream.default_branch}`, `${account.login}:${fork.defaultBranch}`,
   ].map(encodeURIComponent).join("...");
-  const shared = (await request(`${UPSTREAM}/compare/${compare}?per_page=1`)).merge_base_commit?.sha;
-  if (!/^[a-f\d]{40}$/.test(shared)) throw new TemplateShareError("fork_pending");
+  const shared = (await request(`${resolved.api}/compare/${compare}?per_page=1`)).merge_base_commit?.sha;
+  if (!COMMIT_SHA.test(shared)) throw new TemplateShareError("fork_pending");
   // Only this short-lived, randomly named branch is synced. User changes on their default branch stay intact.
   const staging = "dscrawler-share-base-" + randomBytes(16).toString("hex");
-  const snapshot = await upstreamBase(request, upstream);
+  const snapshot = await upstreamBase(request, upstream, resolved);
   let created = false;
   try {
     await request(fork.path + "/git/refs", { method: "POST", body: { ref: "refs/heads/" + staging, sha: shared } });
@@ -366,7 +374,7 @@ async function withSyncedBase(request, upstream, account, fork, write) {
     // Actions files. Stage only the template on the shared revision. The receiver
     // copies its validated files onto current main to build the actual review PR.
     const ancestor = await request(fork.path + "/git/commits/" + shared);
-    if (!/^[a-f\d]{40}$/.test(ancestor.tree?.sha)) throw error;
+    if (!COMMIT_SHA.test(ancestor.tree?.sha)) throw error;
     return await write({ parent: shared, tree: ancestor.tree.sha });
   } finally {
     // A cleanup failure must not hide an already created submission commit.
@@ -374,16 +382,23 @@ async function withSyncedBase(request, upstream, account, fork, write) {
   }
 }
 
-async function getTemplateRepository(request, signal) {
-  const upstream = await request(UPSTREAM, { signal });
-  if (!upstream || upstream.private || upstream.fork || upstream.archived ||
+async function getTemplateRepository(request, signal, target) {
+  const resolved = resolveTarget(target);
+  const upstream = await request(resolved.api, { signal });
+  if (!upstream || upstream.private || (resolved.isOfficial && upstream.fork) || upstream.archived ||
       !Number.isSafeInteger(upstream.id) || typeof upstream.default_branch !== "string") {
-    throw new TemplateShareError("upstream_unavailable");
+    throw new TemplateShareError(upstream?.private ? "source_private_unsupported" : "upstream_unavailable");
+  }
+  if (resolved.branch && resolved.branch !== upstream.default_branch) {
+    const branchInfo = await getIfExists(request, `${resolved.api}/branches/${encodeURIComponent(resolved.branch)}`, { signal });
+    if (!branchInfo) throw new TemplateShareError("source_branch_not_found");
+    return { ...upstream, _repoDefaultBranch: upstream.default_branch, default_branch: resolved.branch };
   }
   return upstream;
 }
 
-async function connectTemplateRepository(fetchers, session) {
+async function connectTemplateRepository(fetchers, session, target) {
+  const resolved = resolveTarget(target);
   const controller = new AbortController();
   try {
     // Probe both the system-proxy and direct transports before choosing one for writes.
@@ -393,7 +408,7 @@ async function connectTemplateRepository(fetchers, session) {
       if (user.id !== session.account.id || user.login.toLowerCase() !== session.account.login.toLowerCase()) {
         throw new TemplateShareError("reconnect");
       }
-      return { request, upstream: await getTemplateRepository(request, controller.signal) };
+      return { request, upstream: await getTemplateRepository(request, controller.signal, resolved) };
     }));
   } catch (error) {
     throw error.errors.find((cause) => cause.code === "reconnect")
@@ -411,18 +426,19 @@ const READ_BATCH = 3;
 const MAX_WORKFLOW_BYTES = 2 * 1024 * 1024;
 const WORKFLOW_PATH = /^templates\/([a-z\d][a-z\d_-]{0,95})\/workflow\.gflow\.json$/i;
 
-async function blobFingerprint(request, sha, headRepo) {
-  if (!/^[a-f\d]{40}$/.test(sha)) return;
+async function blobFingerprint(request, sha, headRepo, target) {
+  const resolved = resolveTarget(target);
+  if (!COMMIT_SHA.test(sha)) return;
   if (blobFingerprints.has(sha)) return blobFingerprints.get(sha);
   const path = "/git/blobs/" + sha;
   const owner = headRepo?.owner?.login;
   const name = headRepo?.name;
   let blob;
   if (typeof owner === "string" && LOGIN.test(owner) && typeof name === "string" &&
-      REPO_NAME.test(name) && name !== "." && name !== ".." && `/repos/${owner}/${name}` !== UPSTREAM) {
+      REPO_NAME.test(name) && name !== "." && name !== ".." && `/repos/${owner}/${name}` !== resolved.api) {
     blob = await getIfExists(request, `/repos/${owner}/${name}` + path);
   }
-  blob ??= await request(UPSTREAM + path);
+  blob ??= await request(resolved.api + path);
   if (blob?.encoding !== "base64" || typeof blob.content !== "string" || blob.size > MAX_WORKFLOW_BYTES) return;
   let workflow;
   try { workflow = JSON.parse(Buffer.from(blob.content, "base64").toString("utf8")); } catch { return; }
@@ -434,8 +450,9 @@ async function blobFingerprint(request, sha, headRepo) {
   return fingerprint;
 }
 
-async function matchingPublishedTemplate(request, upstream, template) {
-  const trees = UPSTREAM + "/git/trees/";
+async function matchingPublishedTemplate(request, upstream, template, target) {
+  const resolved = resolveTarget(target);
+  const trees = resolved.api + "/git/trees/";
   const snapshot = await request(trees + encodeURIComponent(upstream.default_branch) + "?recursive=1");
   let files = snapshot.tree;
   const known = new Set();
@@ -476,44 +493,46 @@ async function matchingPublishedTemplate(request, upstream, template) {
     WORKFLOW_PATH.test(file.path) && !known.has(file.path.split("/")[1]));
   for (let i = 0; i < candidates.length; i += READ_BATCH) {
     const batch = candidates.slice(i, i + READ_BATCH);
-    const fingerprints = await Promise.all(batch.map((file) => blobFingerprint(request, file.sha)));
+    const fingerprints = await Promise.all(batch.map((file) => blobFingerprint(request, file.sha, undefined, resolved)));
     const match = fingerprints.indexOf(template.fingerprint);
     if (match >= 0) return batch[match].path.split("/")[1];
   }
 }
 
-async function publishedReceipt(request, upstream, published) {
+async function publishedReceipt(request, upstream, published, target) {
+  const resolved = resolveTarget(target);
   const path = `templates/${published}/workflow.gflow.json`;
   for (let page = 1; ; page++) {
     const params = new URLSearchParams({ path, sha: upstream.default_branch, per_page: "100", page: String(page) });
-    const commits = await request(`${UPSTREAM}/commits?${params}`);
+    const commits = await request(`${resolved.api}/commits?${params}`);
     for (const commit of commits) {
-      const prs = await request(`${UPSTREAM}/commits/${commit.sha}/pulls`);
+      const prs = await request(`${resolved.api}/commits/${commit.sha}/pulls`);
       const merged = prs.find((pr) => pr.merged_at && pr.base?.ref === upstream.default_branch);
-      if (merged) return prResult(merged);
+      if (merged) return prResult(merged, resolved);
     }
     if (commits.length < 100) break;
   }
   return { state: "published", existing: true,
-    url: `${OAUTH_HOST}/${OWNER}/${REPOSITORY}/tree/${encodeURIComponent(upstream.default_branch)}/templates/${encodeURIComponent(published)}` };
+    url: `${resolved.web}/tree/${encodeURIComponent(upstream.default_branch)}/templates/${encodeURIComponent(published)}` };
 }
 
-async function matchingOpenPullRequest(request, template, upstream) {
+async function matchingOpenPullRequest(request, template, upstream, target) {
+  const resolved = resolveTarget(target);
   async function matchesPull(pull) {
     if (pull.head.repo?.id === upstream.id && pull.head.ref === "dscrawler-review-" + template.fingerprint) return template.templateId;
     // Manual submissions and older desktop builds can choose any branch and directory name.
     for (let page = 1; ; page++) {
-      const files = await request(`${UPSTREAM}/pulls/${pull.number}/files?per_page=100&page=${page}`);
+      const files = await request(`${resolved.api}/pulls/${pull.number}/files?per_page=100&page=${page}`);
       for (const file of files) {
         if (file.status === "removed" || !/^templates\/[a-z\d_-]+\/workflow\.gflow\.json$/i.test(file.filename) ||
-            !/^[a-f\d]{40}$/.test(file.sha)) continue;
-        if (await blobFingerprint(request, file.sha, pull.head.repo) === template.fingerprint) return file.filename.split("/")[1];
+            !COMMIT_SHA.test(file.sha)) continue;
+        if (await blobFingerprint(request, file.sha, pull.head.repo, resolved) === template.fingerprint) return file.filename.split("/")[1];
       }
       if (files.length < 100) return false;
     }
   }
   for (let page = 1; ; page++) {
-    const pulls = await request(`${UPSTREAM}/pulls?state=open&per_page=100&page=${page}`);
+    const pulls = await request(`${resolved.api}/pulls?state=open&per_page=100&page=${page}`);
     const candidates = pulls.filter((pull) => pull.base?.ref === upstream.default_branch);
     for (let i = 0; i < candidates.length; i += READ_BATCH) {
       const batch = candidates.slice(i, i + READ_BATCH);
@@ -521,65 +540,239 @@ async function matchingOpenPullRequest(request, template, upstream) {
       void Promise.allSettled(reads);
       for (let j = 0; j < reads.length; j++) {
         const matchedTemplateId = await reads[j];
-        if (matchedTemplateId) return { ...prResult(batch[j]), matchedTemplateId };
+        if (matchedTemplateId) return { ...prResult(batch[j], resolved), matchedTemplateId };
       }
     }
     if (pulls.length < 100) break;
   }
 }
 
-async function findExistingSubmission(request, account, template, upstream, branch) {
+async function findExistingSubmission(request, account, template, upstream, branch, target) {
+  const resolved = resolveTarget(target);
   const controller = new AbortController();
   const read = async (path) => {
     controller.signal.throwIfAborted();
     return request(path, { signal: controller.signal });
   };
-  const pullsFrom = (head) => read(`${UPSTREAM}/pulls?${new URLSearchParams({ head, state: "all" })}`);
+  const pullsFrom = (head) => read(`${resolved.api}/pulls?${new URLSearchParams({ head, state: "all" })}`);
   const previous = pullsFrom(`${account.login}:${branch}`);
-  const published = matchingPublishedTemplate(read, upstream, template);
-  const canonical = pullsFrom(`${OWNER}:dscrawler-review-${template.fingerprint}`);
-  const manual = matchingOpenPullRequest(read, template, upstream);
+  const published = matchingPublishedTemplate(read, upstream, template, resolved);
+  const canonical = pullsFrom(`${resolved.owner}:dscrawler-review-${template.fingerprint}`);
+  const canonicalCurrent = pullsFrom(`${resolved.owner}:dscrawler-template-${template.fingerprint}`);
+  const manual = matchingOpenPullRequest(read, template, upstream, resolved);
   // An early match cancels lower-priority reads; always observe their rejections.
-  void Promise.allSettled([previous, published, canonical, manual]);
+  void Promise.allSettled([previous, published, canonical, canonicalCurrent, manual]);
   try {
     const prior = (await previous)[0];
-    if (prior && (prior.merged_at || prior.state !== "closed")) return prResult(prior);
+    if (prior && (prior.merged_at || prior.state !== "closed")) return prResult(prior, resolved);
     const id = await published;
-    if (id) return { ...await publishedReceipt(request, upstream, id), matchedTemplateId: id };
+    if (id) return { ...await publishedReceipt(request, upstream, id, resolved), matchedTemplateId: id };
     const known = (await canonical).find((pull) => pull.base?.ref === upstream.default_branch);
-    if (known) return prResult(known);
+    if (known) return prResult(known, resolved);
+    const knownCurrent = (await canonicalCurrent).find((pull) => pull.base?.ref === upstream.default_branch);
+    if (knownCurrent) return prResult(knownCurrent, resolved);
     const pending = await manual;
     if (pending) return pending;
-    if (prior) return prResult(prior);
+    if (prior) return prResult(prior, resolved);
   } finally {
     controller.abort();
   }
 }
 
-export async function publishTemplate(request, account, template, appVersion, verifiedUpstream) {
-  const upstream = verifiedUpstream ?? await getTemplateRepository(request);
-  if (template.issueNumber) return readSubmissionResult(request, account, template, upstream.default_branch);
+async function buildTemplateTreeEntries(request, repoPath, template, account, appVersion, update) {
+  const directory = `templates/${template.templateId}`;
+  let treeEntries;
+  if (update) {
+    const entries = await Promise.all(Object.entries(template.files).map(async ([name, bytes]) => {
+      const blob = await request(repoPath + "/git/blobs", { method: "POST", body: { encoding: "base64", content: bytes.toString("base64") } });
+      return { path: name, mode: "100644", type: "blob", sha: blob.sha };
+    }));
+    const folder = await request(repoPath + "/git/trees", { method: "POST", body: { tree: entries } });
+    if (folder.sha !== template.sourceTree) throw new TemplateShareError("invalid_submission");
+    treeEntries = [{ path: directory, mode: "040000", type: "tree", sha: folder.sha }];
+  } else {
+    treeEntries = Object.entries(templateFiles(template, account.login, appVersion)).map(([file, content]) => ({
+      path: `${directory}/${file}`, mode: "100644", type: "blob", content,
+    }));
+  }
+  if (!update && template.icon) {
+    const blob = await request(`${repoPath}/git/blobs`, { method: "POST", body: { encoding: "base64", content: template.icon } });
+    treeEntries.push({ path: `${directory}/icon.webp`, mode: "100644", type: "blob", sha: blob.sha });
+  }
+  return treeEntries;
+}
+
+async function publishDirectToMain(request, account, template, appVersion, upstream, resolved) {
+  if (!upstream.permissions?.push) throw new TemplateShareError("direct_push_denied");
+  const update = template.operation === "update";
+  if (update) template.sourceTree = gitTreeForFiles(template.files);
+
+  if (!update) {
+    const published = await matchingPublishedTemplate(request, upstream, template, resolved);
+    if (published) return { ...await publishedReceipt(request, upstream, published, resolved), matchedTemplateId: published };
+  }
+
+  const base = await upstreamBase(request, upstream, resolved);
+  if (update && await directorySha(request, base.tree, template.templateId, resolved) !== template.baseTree) {
+    throw new TemplateShareError("update_stale");
+  }
+
+  const treeEntries = await buildTemplateTreeEntries(request, resolved.api, template, account, appVersion, update);
+  const tree = await request(`${resolved.api}/git/trees`, { method: "POST", body: { base_tree: base.tree, tree: treeEntries } });
+  const title = template.title.replace(/\s+/g, " ").trim().slice(0, 120);
+  const commit = await request(`${resolved.api}/git/commits`, {
+    method: "POST",
+    body: {
+      message: `${update ? "Update" : "Add"} template: ${title}`,
+      tree: tree.sha,
+      parents: [base.parent],
+    },
+  });
+  const refPath = `${resolved.api}/git/refs/heads/${encodeURIComponent(upstream.default_branch)}`;
+  try {
+    await request(refPath, { method: "PATCH", body: { sha: commit.sha, force: false } });
+  } catch (error) {
+    if (error instanceof GitHubError && [403, 409, 422].includes(error.status)) {
+      const latest = await upstreamBase(request, upstream, resolved).catch(() => null);
+      if (latest && latest.parent !== base.parent) throw new TemplateShareError("direct_push_conflict");
+      throw new TemplateShareError("branch_protected");
+    }
+    throw error;
+  }
+  return {
+    state: "published",
+    existing: false,
+    publishMode: "direct",
+    commitSha: commit.sha,
+    url: `${resolved.web}/tree/${encodeURIComponent(upstream.default_branch)}/templates/${encodeURIComponent(template.templateId)}`,
+  };
+}
+
+async function findOpenUpdatePr(request, template, upstream, resolved) {
+  const pulls = await request(`${resolved.api}/pulls?state=open&per_page=100`);
+  for (const pull of pulls) {
+    if (pull.base?.ref !== upstream.default_branch) continue;
+    if (pull.head?.ref === `dscrawler-update-${template.templateId}` ||
+        pull.head?.ref?.startsWith(`dscrawler-update-${template.templateId}-`)) {
+      return pull;
+    }
+    if (pull.body?.includes(`Template ID: \`${template.templateId}\``)) return pull;
+  }
+  return null;
+}
+
+async function publishStandardPR(request, account, template, appVersion, upstream, resolved) {
+  const update = template.operation === "update";
+  if (update) template.sourceTree = gitTreeForFiles(template.files);
+  const sameRepo = Boolean(upstream.permissions?.push);
+  const branch = update
+    ? `dscrawler-update-${template.templateId}-${template.sourceTree.slice(0, 8)}`
+    : `dscrawler-template-${template.fingerprint}`;
+
+  if (update) {
+    const open = await findOpenUpdatePr(request, template, upstream, resolved);
+    if (open) return { ...prResult(open, resolved), publishMode: "pr", code: "update_pending" };
+  } else {
+    const existing = await findExistingSubmission(request, account, template, upstream, branch, resolved);
+    if (existing) return existing;
+  }
+
+  const base = await upstreamBase(request, upstream, resolved);
+  if (update && await directorySha(request, base.tree, template.templateId, resolved) !== template.baseTree) {
+    throw new TemplateShareError("update_stale");
+  }
+
+  let writeRepoPath = resolved.api;
+  let headOwner = resolved.owner;
+  let fork;
+  if (!sameRepo) {
+    const previousFork = await getIfExists(request, `/repos/${account.login}/${resolved.repo}`);
+    fork = await ensureFork(request, upstream, account, previousFork, resolved);
+    writeRepoPath = fork.path;
+    headOwner = account.login;
+    template.sourceFork = fork.path.slice("/repos/".length);
+  }
+
+  const branchPath = `${writeRepoPath}/git/ref/heads/${encodeURIComponent(branch)}`;
+  const existingRef = await getIfExists(request, branchPath);
+  if (!existingRef?.object?.sha) {
+    const treeEntries = await buildTemplateTreeEntries(request, writeRepoPath, template, account, appVersion, update);
+    async function write(snapshot) {
+      const tree = await request(`${writeRepoPath}/git/trees`, { method: "POST", body: { base_tree: snapshot.tree, tree: treeEntries } });
+      const commit = await request(`${writeRepoPath}/git/commits`, {
+        method: "POST",
+        body: { message: `${update ? "Update" : "Add"} workflow template ${template.templateId}`, tree: tree.sha, parents: [snapshot.parent] },
+      });
+      try {
+        await request(`${writeRepoPath}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+        return commit.sha;
+      } catch (error) {
+        if (error.status !== 422) throw error;
+        const winningHead = (await getIfExists(request, branchPath))?.object?.sha;
+        if (!winningHead) throw error;
+        return winningHead;
+      }
+    }
+    try {
+      await write(base);
+    } catch (error) {
+      if (sameRepo || ![403, 404, 409, 422].includes(error.status)) throw error;
+      await withSyncedBase(request, upstream, account, fork, write, resolved);
+    }
+  }
+
+  const headRef = sameRepo ? branch : `${headOwner}:${branch}`;
+  const cleanTitle = template.title.replace(/\s+/g, " ").trim().slice(0, 120);
+  const bodyLines = [
+    template.description?.trim() || "",
+    "",
+    `Template ID: \`${template.templateId}\``,
+    `Submitted by @${account.login}.`,
+  ].filter((line, idx) => idx > 0 || line !== "");
+
+  let pr;
+  try {
+    pr = await request(`${resolved.api}/pulls`, {
+      method: "POST",
+      body: {
+        title: `${update ? "Update" : "Add"} template: ${cleanTitle}`,
+        head: headRef,
+        base: upstream.default_branch,
+        body: bodyLines.join("\n"),
+      },
+    });
+  } catch (error) {
+    if (error.status !== 422) throw error;
+    const query = new URLSearchParams({ head: `${headOwner}:${branch}`, base: upstream.default_branch, state: "open" });
+    pr = (await request(`${resolved.api}/pulls?${query}`))[0];
+    if (!pr) throw error;
+  }
+  return { ...prResult(pr, resolved), existing: false, publishMode: "pr" };
+}
+
+async function publishViaIntake(request, account, template, appVersion, upstream, resolved) {
+  if (template.issueNumber) return readSubmissionResult(request, account, template, upstream.default_branch, resolved);
   const update = template.operation === "update";
   if (update && template.ownerId !== account.id) throw new TemplateShareError("update_forbidden");
   if (update) template.sourceTree = gitTreeForFiles(template.files);
-  const branch = update ? "dscrawler-update-source-" + template.sourceTree : "dscrawler-review-" + template.fingerprint;
+  const branch = update ? "dscrawler-update-source-" + template.sourceTree : `dscrawler-template-${template.fingerprint}`;
   const controller = new AbortController();
   const read = async (path) => request(path, { signal: controller.signal });
   const preflight = Promise.all([
-    requireSubmissionService(read, upstream),
-    getIfExists(read, `/repos/${account.login}/${REPOSITORY}`),
-    submissionIssuePage(read, account),
+    requireSubmissionService(read, upstream, resolved),
+    getIfExists(read, `/repos/${account.login}/${resolved.repo}`),
+    submissionIssuePage(read, account, 1, resolved),
   ]);
   // Existing templates still have a usable receipt if the submission service is disabled or unreachable.
   void preflight.catch(() => {});
   let previousFork, firstIssues;
   try {
     if (update) {
-      const query = new URLSearchParams({ head: OWNER + ":dscrawler-update-" + template.templateId, base: upstream.default_branch, state: "open" });
-      const open = (await read(UPSTREAM + "/pulls?" + query)).find((pull) => pull.head?.repo?.id === upstream.id);
-      if (open) return { ...prResult(open), code: "update_pending" };
+      const query = new URLSearchParams({ head: resolved.owner + ":dscrawler-update-" + template.templateId, base: upstream.default_branch, state: "open" });
+      const open = (await read(resolved.api + "/pulls?" + query)).find((pull) => pull.head?.repo?.id === upstream.id);
+      if (open) return { ...prResult(open, resolved), code: "update_pending" };
     } else {
-      const existing = await findExistingSubmission(request, account, template, upstream, branch);
+      const existing = await findExistingSubmission(request, account, template, upstream, branch, resolved);
       if (existing) return existing;
     }
     [, previousFork, firstIssues] = await preflight;
@@ -587,32 +780,16 @@ export async function publishTemplate(request, account, template, appVersion, ve
     controller.abort();
   }
 
-  const base = upstreamBase(request, upstream);
+  const base = upstreamBase(request, upstream, resolved);
   void base.catch(() => {});
-  if (update && await directorySha(request, (await base).tree, template.templateId) !== template.baseTree)
+  if (update && await directorySha(request, (await base).tree, template.templateId, resolved) !== template.baseTree)
     throw new TemplateShareError("update_stale");
-  const fork = await ensureFork(request, upstream, account, previousFork);
+  const fork = await ensureFork(request, upstream, account, previousFork, resolved);
   const forkPath = fork.path;
   const branchPath = `${forkPath}/git/ref/heads/${branch}`;
   let headSha = (await getIfExists(request, branchPath))?.object?.sha;
   if (!headSha) {
-    const directory = `templates/${template.templateId}`;
-    let treeEntries;
-    if (update) {
-      const entries = await Promise.all(Object.entries(template.files).map(async ([name, bytes]) => {
-        const blob = await request(forkPath + "/git/blobs", { method: "POST", body: { encoding: "base64", content: bytes.toString("base64") } });
-        return { path: name, mode: "100644", type: "blob", sha: blob.sha };
-      }));
-      const folder = await request(forkPath + "/git/trees", { method: "POST", body: { tree: entries } });
-      if (folder.sha !== template.sourceTree) throw new TemplateShareError("invalid_submission");
-      treeEntries = [{ path: directory, mode: "040000", type: "tree", sha: folder.sha }];
-    } else treeEntries = Object.entries(templateFiles(template, account.login, appVersion)).map(([file, content]) => ({
-      path: `${directory}/${file}`, mode: "100644", type: "blob", content,
-    }));
-    if (!update && template.icon) {
-      const blob = await request(`${forkPath}/git/blobs`, { method: "POST", body: { encoding: "base64", content: template.icon } });
-      treeEntries.push({ path: `${directory}/icon.webp`, mode: "100644", type: "blob", sha: blob.sha });
-    }
+    const treeEntries = await buildTemplateTreeEntries(request, forkPath, template, account, appVersion, update);
     async function write(base) {
       const tree = await request(`${forkPath}/git/trees`, { method: "POST", body: { base_tree: base.tree, tree: treeEntries } });
       const commit = await request(`${forkPath}/git/commits`, {
@@ -635,26 +812,42 @@ export async function publishTemplate(request, account, template, appVersion, ve
       headSha = await write(snapshot);
     } catch (error) {
       if (![403, 404, 409, 422].includes(error.status)) throw error;
-      headSha = await withSyncedBase(request, upstream, account, fork, write);
+      headSha = await withSyncedBase(request, upstream, account, fork, write, resolved);
     }
   }
 
   template.sourceFork = forkPath.slice("/repos/".length);
-  const issue = await requestSubmission(request, account, template, template.sourceFork, headSha, firstIssues);
+  const issue = await requestSubmission(request, account, template, template.sourceFork, headSha, firstIssues, resolved);
   template.issueNumber = issue.number;
-  if (!issue.created) return readSubmissionResult(request, account, template, upstream.default_branch);
-  return { state: "queued", existing: false, url: `${OAUTH_HOST}/${OWNER}/${REPOSITORY}/issues/${issue.number}` };
+  if (!issue.created) return readSubmissionResult(request, account, template, upstream.default_branch, resolved);
+  return { state: "queued", existing: false, url: `${resolved.web}/issues/${issue.number}` };
 }
 
-export function createTemplateSharing({ config, fetch, fetchDirect, openExternal, readSession, writeSession, appVersion, logo, historyStore }) {
+export async function publishTemplate(request, account, template, appVersion, verifiedUpstream, options = {}) {
+  const resolved = resolveTarget(options.target ?? OFFICIAL_COMMUNITY_SOURCE);
+  const upstream = verifiedUpstream ?? await getTemplateRepository(request, undefined, resolved);
+  if (resolved.isOfficial) {
+    return publishViaIntake(request, account, template, appVersion, upstream, resolved);
+  }
+  const publishMode = options.publishMode === "direct" ? "direct" : "pr";
+  if (publishMode === "direct") {
+    return publishDirectToMain(request, account, template, appVersion, upstream, resolved);
+  }
+  if (!upstream.permissions?.push && await hasSubmissionService(request, upstream, resolved)) {
+    return publishViaIntake(request, account, template, appVersion, upstream, resolved);
+  }
+  return publishStandardPR(request, account, template, appVersion, upstream, resolved);
+}
+
+export function createTemplateSharing({ config, fetch, fetchDirect, openExternal, readSession, writeSession, appVersion, logo, historyStore, sourceStore }) {
   let session;
   let loginController;
   let currentDraft;
   let receiptConnection;
-  let previewConnection;
-  let historyConnection;
-  let historySync;
-  let catalogCache;
+  let previewConnections = new Map();
+  let historyConnections = new Map();
+  let historySyncs = new Map();
+  let catalogCaches = new Map();
   let updateBase;
   let pendingTimer;
   let disposed = false;
@@ -662,11 +855,16 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
   let submittingAccountId;
   let submitting = false;
 
+  async function resolveSource(sourceId) {
+    if (sourceStore) return resolveTarget(await sourceStore.get(sourceId));
+    return resolveTarget(OFFICIAL_COMMUNITY_SOURCE);
+  }
+
   async function save(value) {
     receiptConnection = undefined;
-    previewConnection = undefined;
-    historyConnection = undefined;
-    catalogCache = undefined;
+    previewConnections.clear();
+    historyConnections.clear();
+    catalogCaches.clear();
     updateBase = undefined;
     clearTimeout(pendingTimer);
     session = value;
@@ -683,17 +881,20 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
   }
 
   const transports = fetchDirect ? [fetch, fetchDirect] : [fetch];
-  function warmPreviewConnection() {
+  function warmPreviewConnection(targetPromise) {
     const draft = currentDraft;
     if (!draft || !config) return;
-    previewConnection = loadSession().then(async (active) => {
+    const promise = (async () => {
+      const resolved = await targetPromise;
+      const active = await loadSession();
       if (!active || draft !== currentDraft || active.expiresAt && active.expiresAt <= Date.now() + 60_000) return;
       try {
-        return { active, connection: await connectTemplateRepository(transports, active), checkedAt: Date.now() };
+        return { active, sourceKey: resolved.sourceKey, connection: await connectTemplateRepository(transports, active, resolved), checkedAt: Date.now() };
       } catch (error) {
-        return { active, error, checkedAt: Date.now() };
+        return { active, sourceKey: resolved.sourceKey, error, checkedAt: Date.now() };
       }
-    }).catch(() => undefined);
+    })().catch(() => undefined);
+    previewConnections.set(draft.id, promise);
   }
 
   async function activeSession() {
@@ -720,46 +921,55 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
     return session;
   }
 
-  async function localHistory() {
+  async function localHistory(sourceId) {
+    const resolved = await resolveSource(sourceId);
     const active = config && await loadSession();
-    const records = active && historyStore ? await historyStore.list(active.account) : [];
+    const records = active && historyStore ? await historyStore.list(active.account, resolved) : [];
     return active && active === session ? { account: active.account, records } : { account: null, records: [] };
   }
 
-  async function targetsFor(active) {
-    if (catalogCache?.session === active && Date.now() - catalogCache.time < 15_000) return catalogCache.entries;
-    const entries = await ownedCatalog(transports, active.account);
+  async function targetsFor(active, resolved, connection) {
+    const cached = catalogCaches.get(resolved.sourceKey);
+    if (cached?.session === active && Date.now() - cached.time < 15_000) return cached.entries;
+    const conn = connection ?? historyConnections.get(resolved.sourceKey);
+    const entries = await ownedCatalog(transports, active.account, resolved, resolved.isOfficial ? {} : {
+      request: conn?.request,
+      upstream: conn?.upstream,
+    });
     if (active !== session) throw new TemplateShareError("reconnect");
-    catalogCache = { session: active, time: Date.now(), entries };
+    catalogCaches.set(resolved.sourceKey, { session: active, time: Date.now(), entries });
     return entries;
   }
 
-  async function refreshHistory() {
+  async function refreshHistory(sourceId) {
+    const resolved = await resolveSource(sourceId);
     const active = config && await activeSession();
-    if (!active || !historyStore) return localHistory();
-    if (historySync?.session === active) return historySync.promise;
+    if (!active || !historyStore) return localHistory(sourceId);
+    const syncKey = `${active.account.id}:${resolved.sourceKey}`;
+    const existing = historySyncs.get(syncKey);
+    if (existing?.session === active) return existing.promise;
     const promise = (async () => {
-      const connection = historyConnection ?? await connectTemplateRepository(transports, active);
+      const connection = historyConnections.get(resolved.sourceKey) ?? await connectTemplateRepository(transports, active, resolved);
       const request = (path, options) => {
         if (disposed || session !== active) throw new TemplateShareError("reconnect");
         return connection.request(path, options);
       };
-      if (active !== session) return localHistory();
-      historyConnection = connection;
-      const records = await historyStore.refresh(active.account, request, connection.upstream);
-      return active === session ? { account: active.account, records } : localHistory();
+      if (active !== session) return localHistory(sourceId);
+      historyConnections.set(resolved.sourceKey, connection);
+      const records = await historyStore.refresh(active.account, request, connection.upstream, resolved);
+      return active === session ? { account: active.account, records } : localHistory(sourceId);
     })().catch(async (error) => {
-      if (active !== session) return localHistory();
-      historyConnection = undefined;
+      if (active !== session) return localHistory(sourceId);
+      historyConnections.delete(resolved.sourceKey);
       if (error.status === 401) {
         await save(null);
         throw new TemplateShareError("reconnect");
       }
       throw error;
     }).finally(() => {
-      if (historySync?.session === active) historySync = undefined;
+      if (historySyncs.get(syncKey)?.session === active) historySyncs.delete(syncKey);
     });
-    historySync = { session: active, promise };
+    historySyncs.set(syncKey, { session: active, promise });
     return promise;
   }
 
@@ -770,7 +980,7 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
     if (!historyStore || disposed || !config) return;
     pendingTimer = setTimeout(async () => {
       try {
-        const pending = (records) => records.some((row) => row.issueNumber && !row.prNumber &&
+        const pending = (records) => records.some((row) => row.publishMode !== "direct" && row.issueNumber && !row.prNumber &&
           (row.status === "reviewing" || row.status === "duplicate" && row.url?.includes("/issues/")));
         if (!pending((await localHistory()).records)) return;
         if (!pending((await refreshHistory()).records)) return;
@@ -785,31 +995,65 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
   return {
     history: localHistory,
     refreshHistory,
-    async updateTargets(workflow) {
+    async currentAccessToken() {
+      const active = config && await activeSession();
+      return active?.accessToken ?? null;
+    },
+    async repoCapabilities(sourceId) {
+      const resolved = await resolveSource(sourceId);
+      const active = config && await activeSession();
+      if (!active) {
+        return {
+          sourceId: resolved.id,
+          isOfficial: resolved.isOfficial,
+          canPush: false,
+          defaultBranch: resolved.branch || "main",
+        };
+      }
+      const connection = historyConnections.get(resolved.sourceKey) ?? await connectTemplateRepository(transports, active, resolved);
+      historyConnections.set(resolved.sourceKey, connection);
+      return {
+        sourceId: resolved.id,
+        isOfficial: resolved.isOfficial,
+        canPush: Boolean(connection.upstream.permissions?.push),
+        defaultBranch: connection.upstream.default_branch,
+      };
+    },
+    async updateTargets(workflow, sourceId) {
+      const resolved = await resolveSource(sourceId);
       const active = config && await activeSession();
       if (!active) return { templates: [] };
-      const entries = await targetsFor(active);
-      const linked = await historyStore?.linkedTemplate?.(active.account, workflow?.id);
+      let connection = historyConnections.get(resolved.sourceKey);
+      if (!resolved.isOfficial && !connection) {
+        connection = await connectTemplateRepository(transports, active, resolved);
+        historyConnections.set(resolved.sourceKey, connection);
+      }
+      const entries = await targetsFor(active, resolved, connection);
+      const linked = await historyStore?.linkedTemplate?.(active.account, workflow?.id, resolved);
       const fingerprint = workflow?.version === "1.0" && Array.isArray(workflow.nodes) && Array.isArray(workflow.edges)
         ? workflowFingerprint(workflow) : undefined;
       const suggested = entries.find((entry) => entry.id === linked) ?? entries.find((entry) => entry.fingerprint === fingerprint);
       if (active !== session) throw new TemplateShareError("reconnect");
       return { templates: entries.map(({ id, title, version }) => ({ id, title, version })), suggestedId: suggested?.id };
     },
-    async loadUpdate(id) {
+    async loadUpdate(id, sourceId) {
+      const resolved = await resolveSource(sourceId);
       if (!TEMPLATE_ID.test(id)) throw new TemplateShareError("invalid_draft");
       const active = config && await activeSession();
       if (!active) throw new TemplateShareError("reconnect");
-      const target = (await targetsFor(active)).find((entry) => entry.id === id);
+      let connection = historyConnections.get(resolved.sourceKey);
+      if (!connection) {
+        connection = await connectTemplateRepository(transports, active, resolved);
+        historyConnections.set(resolved.sourceKey, connection);
+      }
+      const target = (await targetsFor(active, resolved, connection)).find((entry) => entry.id === id);
       if (!target) throw new TemplateShareError("update_forbidden");
-      const connection = historyConnection ?? await connectTemplateRepository(transports, active);
-      const baseline = await readUpdateBase(connection.request, target);
+      const baseline = await readUpdateBase(connection.request, target, resolved);
       if (session !== active) throw new TemplateShareError("reconnect");
-      historyConnection = connection;
       // Several selections can be in flight. Each prepared draft binds to the exact directory revision.
       updateBase ??= new Map();
       if (updateBase.size >= 6) updateBase.delete(updateBase.keys().next().value);
-      updateBase.set(target.baseTree, baseline);
+      updateBase.set(`${resolved.sourceKey}:${target.baseTree}`, baseline);
       return baseline.header;
     },
     resumePending,
@@ -830,7 +1074,7 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
         const account = await authorizeBrowser({
           config, openExternal, fetch, signal: controller.signal, acceptSession: save, logo, zh,
         });
-        warmPreviewConnection();
+        if (currentDraft) warmPreviewConnection(resolveSource(currentDraft.sourceId));
         resumePending();
         return { account };
       } catch (error) {
@@ -852,21 +1096,33 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
         throw new TemplateShareError("disconnect_failed");
       }
       session = null;
-      catalogCache = undefined;
+      catalogCaches.clear();
       updateBase = undefined;
       receiptConnection = undefined;
-      previewConnection = undefined;
-      historyConnection = undefined;
+      previewConnections.clear();
+      historyConnections.clear();
       clearTimeout(pendingTimer);
       return {};
     },
     prepare(input) {
       if (submitting) throw new TemplateShareError("busy");
-      currentDraft = input?.update ? prepareUpdate(input, updateBase?.get(input.update.baseTree), session?.account) : prepareTemplate(input);
+      const sourceId = typeof input?.sourceId === "string" ? input.sourceId : undefined;
+      let baseline;
+      if (input?.update && updateBase) {
+        const suffix = ":" + input.update.baseTree;
+        for (const [key, value] of updateBase) {
+          if (key.endsWith(suffix)) {
+            baseline = value;
+            break;
+          }
+        }
+      }
+      currentDraft = input?.update ? prepareUpdate(input, baseline, session?.account) : prepareTemplate(input);
+      currentDraft.sourceId = sourceId;
       if (!input?.update?.keepWorkflow && typeof input?.workflow?.id === "string") currentDraft.sourceWorkflowId = input.workflow.id;
       receiptConnection = undefined;
       submittingAccountId = undefined;
-      warmPreviewConnection();
+      warmPreviewConnection(resolveSource(sourceId));
       return {
         id: currentDraft.id,
         title: currentDraft.title,
@@ -874,10 +1130,12 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
         bindings: currentDraft.bindings,
       };
     },
-    async submit(id, login) {
+    async submit(id, login, options = {}) {
       if (submitting || loginController) throw new TemplateShareError("busy");
       if (!config) throw new TemplateShareError("not_configured");
       if (!currentDraft || id !== currentDraft.id) throw new TemplateShareError("invalid_draft");
+      const resolved = await resolveSource(options?.sourceId ?? currentDraft.sourceId);
+      const publishMode = resolved.isOfficial ? "pr" : (options?.publishMode === "direct" ? "direct" : "pr");
       let author;
       submitting = true;
       try {
@@ -888,27 +1146,33 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
         }
         author = active.account;
         submittingAccountId = active.account.id;
-        const warm = await previewConnection;
-        previewConnection = undefined;
-        const recent = warm?.active === active && Date.now() - warm.checkedAt < 60_000;
+        const warm = await previewConnections.get(currentDraft.id);
+        previewConnections.delete(currentDraft.id);
+        const recent = warm?.active === active && warm?.sourceKey === resolved.sourceKey && Date.now() - warm.checkedAt < 60_000;
         if (recent && warm.error && Date.now() - warm.checkedAt < 1000) throw warm.error;
-        const connection = receiptConnection ?? (recent && warm.connection ? warm.connection : await connectTemplateRepository(transports, active));
-        const result = await publishTemplate(connection.request, active.account, currentDraft, appVersion, connection.upstream);
+        const connection = receiptConnection ?? (recent && warm.connection ? warm.connection : await connectTemplateRepository(transports, active, resolved));
+        const result = await publishTemplate(connection.request, active.account, currentDraft, appVersion, connection.upstream, {
+          target: resolved,
+          publishMode,
+        });
         receiptConnection = ["queued", "reserved"].includes(result.state) ? connection : undefined;
+        if (result.publishMode === "direct" && result.state === "published") {
+          catalogCaches.delete(resolved.sourceKey);
+        }
         if (historyStore) {
-          historyConnection = connection;
+          historyConnections.set(resolved.sourceKey, connection);
           // A confirmed GitHub submission remains accepted if the local cache
           // cannot be saved. The next history sync can recover it from GitHub.
-          await historyStore.record(active.account, currentDraft, result).catch(() => {});
+          await historyStore.record(active.account, currentDraft, result, resolved).catch(() => {});
           if (receiptConnection) resumePending();
         }
         return result;
       } catch (error) {
         receiptConnection = undefined;
-        if (error.code === "update_stale") catalogCache = undefined;
+        if (error.code === "update_stale") catalogCaches.delete(resolved.sourceKey);
         if (historyStore && author && currentDraft.issueNumber) {
           const state = ["invalid_submission", "update_unchanged", "update_stale", "update_forbidden", "update_branch_changed"].includes(error.code) ? "failed" : "queued";
-          await historyStore.record(author, currentDraft, { state, code: error.code, prNumber: error.prNumber, url: error.url }).catch(() => {});
+          await historyStore.record(author, currentDraft, { state, code: error.code, prNumber: error.prNumber, url: error.url }, resolved).catch(() => {});
           if (state === "queued") resumePending();
         }
         if (error.status === 401) {
@@ -924,7 +1188,7 @@ export function createTemplateSharing({ config, fetch, fetchDirect, openExternal
       if (!submitting && currentDraft?.id === id) {
         currentDraft = undefined;
         receiptConnection = undefined;
-        previewConnection = undefined;
+        previewConnections.delete(id);
       }
       return {};
     },
@@ -938,16 +1202,15 @@ export function shareErrorCode(error) {
     if ([404, 409, 422].includes(error.status)) return "submission_branch_unavailable";
   }
   if (error instanceof GitHubError && [403, 404, 410].includes(error.status) &&
-      error.path === UPSTREAM + "/issues" && error.method === "POST") return "submission_issue_denied";
+      /^\/repos\/[^/]+\/[^/]+\/issues$/.test(error.path) && error.method === "POST") return "submission_issue_denied";
   if (error instanceof GitHubError && error.status === 404) {
-    if (error.path === UPSTREAM + "/forks" && error.method === "POST") return "fork_creation_denied";
-    if (error.path === UPSTREAM) return "upstream_unavailable";
-    if (error.path.startsWith(UPSTREAM + "/branches/") || error.path.startsWith(UPSTREAM + "/compare/")) {
+    if (/^\/repos\/[^/]+\/[^/]+\/forks$/.test(error.path) && error.method === "POST") return "fork_creation_denied";
+    if (/^\/repos\/[^/]+\/[^/]+$/.test(error.path)) return "upstream_unavailable";
+    if (/^\/repos\/[^/]+\/[^/]+\/(?:branches|compare)\//.test(error.path)) {
       return "submission_branch_unavailable";
     }
-    if (error.path === UPSTREAM + "/pulls") return error.method === "POST" ? "pull_creation_denied" : "pull_lookup_unavailable";
-    if (error.path.startsWith(UPSTREAM + "/pulls/") || error.path === UPSTREAM + "/issues" ||
-        error.path.startsWith(UPSTREAM + "/issues/") || error.path.startsWith(UPSTREAM + "/commits/")) {
+    if (/^\/repos\/[^/]+\/[^/]+\/pulls$/.test(error.path)) return error.method === "POST" ? "pull_creation_denied" : "pull_lookup_unavailable";
+    if (/^\/repos\/[^/]+\/[^/]+\/(?:pulls\/|issues$|issues\/|commits\/)/.test(error.path)) {
       return "pull_lookup_unavailable";
     }
     if (error.path.includes("/git/") && error.method !== "GET") return "fork_write_denied";
@@ -961,7 +1224,7 @@ export function shareErrorCode(error) {
 
 export function shareErrorContext(error) {
   if (error instanceof TemplateShareError && error.code === "update_branch_changed" && Number.isSafeInteger(error.prNumber) && error.prNumber > 0)
-    return { prNumber: error.prNumber, url: OAUTH_HOST + "/" + OWNER + "/" + REPOSITORY + "/pull/" + error.prNumber };
+    return { prNumber: error.prNumber, ...(error.url && { url: error.url }) };
   if (!(error instanceof GitHubError)) return {};
   return {
     httpStatus: error.status,

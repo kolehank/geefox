@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
 import { Check, ChevronRight, CircleAlert, Clock, ExternalLink, Github, Layers, LoaderCircle, RefreshCw, SquarePen, X } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useI18n } from "@/i18n";
+import { OFFICIAL_COMMUNITY_SOURCE, sourceRepositoryUrl } from "./templateCommunity";
 import { TEMPLATE_SHARING_ERRORS } from "./templateSharingMessages";
-import type { TemplateShareFailure, TemplateShareHistory, TemplateShareRecord } from "./templateSharingTypes";
+import type { TemplateCommunitySource, TemplateShareFailure, TemplateShareHistory, TemplateShareRecord } from "./templateSharingTypes";
 
-const repository = "https://github.com/kolehank/dscrawler-templates";
 const shareStatus = {
   reviewing: { label: "审核中", Icon: Clock },
   duplicate: { label: "重复", Icon: CircleAlert },
@@ -19,27 +20,41 @@ function ShareStatus({ record }: { record: TemplateShareRecord }) {
   const { t } = useI18n();
   const { label, Icon } = shareStatus[record.status];
   const updateLabels = { reviewing: "更新审核中", published: "新版已上架", failed: "更新失败", closed: "更新已关闭", duplicate: "重复" };
-  const statusLabel = record.code === "update_pending" ? "已有更新正在审核" : record.operation === "update" ? updateLabels[record.status] : label;
+  let statusLabel = record.code === "update_pending" ? "已有更新正在审核" : record.operation === "update" ? updateLabels[record.status] : label;
+  if (record.publishMode === "direct" && record.status === "published") {
+    statusLabel = record.operation === "update" ? "新版已直推" : "已直接发布";
+  }
   return <span className="desktop-my-shares-badge" data-status={record.status}
-    title={record.status === "published" ? t("模板已审核通过并上架") : undefined}>
+    title={record.status === "published" ? t(record.publishMode === "direct" ? "模板已直接发布到主分支" : "模板已审核通过并上架") : undefined}>
     <Icon size={12} aria-hidden="true" />{t(statusLabel)}
   </span>;
 }
 
-function SubmissionRow({ record, latestTitle, onOpenExternal }: {
-  record: TemplateShareRecord; latestTitle: string; onOpenExternal: (url: string) => void;
+function SubmissionRow({
+  record,
+  latestTitle,
+  repoUrl,
+  onOpenExternal,
+}: {
+  record: TemplateShareRecord;
+  latestTitle: string;
+  repoUrl: string;
+  onOpenExternal: (url: string) => void;
 }) {
   const { t, formatDateTime } = useI18n();
   const ownPR = record.ownPrNumber;
   const pr = record.prNumber ?? Number(record.url?.match(/\/pull\/(\d+)\/?$/)?.[1]);
-  const matchURL = pr ? repository + "/pull/" + pr
-    : record.url || (record.issueNumber ? repository + "/issues/" + record.issueNumber : undefined);
+  const matchURL = pr ? repoUrl + "/pull/" + pr
+    : record.url || (record.issueNumber ? repoUrl + "/issues/" + record.issueNumber : undefined);
   const links = new Map<string, string>();
-  if (ownPR) links.set(repository + "/pull/" + ownPR, t("查看审核 PR #{number}", { number: ownPR }));
+  if (ownPR) links.set(repoUrl + "/pull/" + ownPR, t("查看审核 PR #{number}", { number: ownPR }));
   if (matchURL && !links.has(matchURL)) {
     const label = pr ? t(record.status === "duplicate" || record.code === "update_pending" ? "查看已有 PR #{number}" : "查看审核 PR #{number}", { number: pr })
-      : t(matchURL.includes("/issues/") ? "查看投稿请求" : "查看已上架模板");
+      : t(matchURL.includes("/issues/") ? "查看投稿请求" : record.publishMode === "direct" ? "查看仓库模板" : "查看已上架模板");
     links.set(matchURL, label);
+  }
+  if (record.commitSha) {
+    links.set(`${repoUrl}/commit/${record.commitSha}`, t("查看提交 {sha}", { sha: record.commitSha.slice(0, 7) }));
   }
   return <li className="desktop-my-shares-entry">
     <div className="desktop-my-shares-entry-heading">
@@ -59,8 +74,18 @@ function SubmissionRow({ record, latestTitle, onOpenExternal }: {
   </li>;
 }
 
-function TemplateShareGroup({ records, updatableIds, onOpenExternal, onUpdate }: {
-  records: TemplateShareRecord[]; updatableIds: ReadonlySet<string> | null | undefined; onOpenExternal: (url: string) => void; onUpdate: (id: string) => void;
+function TemplateShareGroup({
+  records,
+  repoUrl,
+  updatableIds,
+  onOpenExternal,
+  onUpdate,
+}: {
+  records: TemplateShareRecord[];
+  repoUrl: string;
+  updatableIds: ReadonlySet<string> | null | undefined;
+  onOpenExternal: (url: string) => void;
+  onUpdate: (id: string) => void;
 }) {
   const { t, formatDate } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -89,20 +114,33 @@ function TemplateShareGroup({ records, updatableIds, onOpenExternal, onUpdate }:
     </div>
     <ol id={historyId} hidden={!expanded} className="desktop-my-shares-history" aria-label={t("投稿记录")}>
       {expanded && records.map((record) => <SubmissionRow key={record.id} record={record}
-        latestTitle={latest.title} onOpenExternal={onOpenExternal} />)}
+        latestTitle={latest.title} repoUrl={repoUrl} onOpenExternal={onOpenExternal} />)}
     </ol>
   </li>;
 }
 
 type Activity = "loading" | "refreshing" | "authorizing";
 
-export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
+export function MyTemplateSharesModal({
+  sources = [OFFICIAL_COMMUNITY_SOURCE],
+  activeSource = OFFICIAL_COMMUNITY_SOURCE,
+  onSelectSource,
+  onClose,
+  onOpenExternal,
+  onUpdate,
+}: {
+  sources?: readonly TemplateCommunitySource[];
+  activeSource?: TemplateCommunitySource;
+  onSelectSource?: (sourceId: string) => void;
   onClose: () => void;
   onOpenExternal: (url: string) => void;
-  onUpdate: (templateId: string) => void;
+  onUpdate: (templateId: string, sourceId: string) => void;
 }) {
   const { t, locale } = useI18n();
   const bridge = window.dsCrawlerDesktop?.templateSharing;
+  const [selectedSourceId, setSelectedSourceId] = useState(activeSource.id);
+  const selectedSource = sources.find((item) => item.id === selectedSourceId) ?? activeSource;
+  const repoUrl = sourceRepositoryUrl(selectedSource);
   const [history, setHistory] = useState<TemplateShareHistory | null>(null);
   const [updatableIds, setUpdatableIds] = useState<ReadonlySet<string> | null>();
   const [problem, setProblem] = useState<TemplateShareFailure | null>(null);
@@ -114,7 +152,7 @@ export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
     if (!bridge) throw { error: "not_available" };
     if (fromCache) {
       setActivity("loading");
-      const local = await bridge.history();
+      const local = await bridge.history(selectedSource.id);
       if (request !== activeRequest.current) return;
       if ("error" in local) throw local;
       setUpdatableIds(undefined);
@@ -125,18 +163,18 @@ export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
       if (request === activeRequest.current) setUpdatableIds((known) => known ?? null);
     };
     if (bridge.updateTargets) {
-      void bridge.updateTargets().then((result) => {
+      void bridge.updateTargets(undefined, selectedSource.id).then((result) => {
         if (request !== activeRequest.current) return;
         if ("error" in result) catalogUnavailable();
         else setUpdatableIds(new Set(result.templates.map(({ id }) => id)));
       }, catalogUnavailable);
     } else catalogUnavailable();
     setActivity("refreshing");
-    const cloud = await bridge.refreshHistory();
+    const cloud = await bridge.refreshHistory(selectedSource.id);
     if (request !== activeRequest.current) return;
     if ("error" in cloud) throw cloud;
     setHistory(cloud);
-  }, [bridge]);
+  }, [bridge, selectedSource.id]);
 
   const run = useCallback(async (action: (request: number) => Promise<void>) => {
     if (busy.current) return;
@@ -165,7 +203,7 @@ export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
   }, [read, run]);
 
   const awaitingReview = history?.records.some((record) => record.status === "reviewing");
-  const awaitingPull = history?.records.some((record) => !record.prNumber &&
+  const awaitingPull = history?.records.some((record) => record.publishMode !== "direct" && !record.prNumber &&
     (record.status === "reviewing" || (record.status === "duplicate" && record.url?.includes("/issues/"))));
   const refreshDelay = awaitingPull ? 10_000 : awaitingReview ? 60_000 : null;
   useEffect(() => {
@@ -214,15 +252,35 @@ export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
     footer={<div className="desktop-my-shares-footer"><StudioButton className="studio-button primary-button" onClick={close}>
       {t("完成")}
     </StudioButton></div>}>
-    {history?.account && <div className="desktop-my-shares-toolbar">
-      <span className="desktop-my-shares-account">
-        <span className="desktop-my-shares-account-icon"><Github size={16} aria-hidden="true" /></span>
-        <span title={`@${history.account.login}`}>@{history.account.login}</span>
-      </span>
-      <StudioButton className="studio-button" disabled={Boolean(activity)} onClick={connect}>{t("切换账号")}</StudioButton>
-      <StudioButton className="studio-button" disabled={Boolean(activity)} onClick={() => void run((request) => read(request, false))}>
-        <RefreshCw size={14} className={activity === "refreshing" ? "motion-safe:animate-spin" : undefined} />{t("刷新")}
-      </StudioButton>
+    {(history?.account || sources.length > 1) && <div className="desktop-my-shares-toolbar">
+      {sources.length > 1 && (
+        <StudioSelect
+          className="desktop-my-shares-source-select"
+          aria-label={t("筛选社区源")}
+          value={selectedSource.id}
+          disabled={Boolean(activity)}
+          onChange={(value: string) => {
+            setSelectedSourceId(value);
+            onSelectSource?.(value);
+          }}
+        >
+          {sources.map((source) => (
+            <StudioSelect.Option key={source.id} value={source.id}>
+              {source.isOfficial ? t("官方社区") : source.name}
+            </StudioSelect.Option>
+          ))}
+        </StudioSelect>
+      )}
+      {history?.account && <>
+        <span className="desktop-my-shares-account">
+          <span className="desktop-my-shares-account-icon"><Github size={16} aria-hidden="true" /></span>
+          <span title={`@${history.account.login}`}>@{history.account.login}</span>
+        </span>
+        <StudioButton className="studio-button" disabled={Boolean(activity)} onClick={connect}>{t("切换账号")}</StudioButton>
+        <StudioButton className="studio-button" disabled={Boolean(activity)} onClick={() => void run((request) => read(request, false))}>
+          <RefreshCw size={14} className={activity === "refreshing" ? "motion-safe:animate-spin" : undefined} />{t("刷新")}
+        </StudioButton>
+      </>}
     </div>}
     {problem && <div role="alert" className="desktop-my-shares-error">
       <CircleAlert size={14}/><span>{t(TEMPLATE_SHARING_ERRORS[problem.error] ?? "暂时无法读取分享记录，请重试。")}</span>
@@ -230,8 +288,9 @@ export function MyTemplateSharesModal({ onClose, onOpenExternal, onUpdate }: {
         onClick={() => void run((request) => read(request, true))}>{t("重试")}</StudioButton>}
     </div>}
     {groups.size > 0 ? <ul className="desktop-my-shares-list" aria-label={t("分享记录")}>
-      {Array.from(groups, ([key, records]) => <TemplateShareGroup key={key} records={records}
-        updatableIds={updatableIds} onOpenExternal={onOpenExternal} onUpdate={onUpdate} />)}
+      {Array.from(groups, ([key, records]) => <TemplateShareGroup key={key} records={records} repoUrl={repoUrl}
+        updatableIds={updatableIds} onOpenExternal={onOpenExternal}
+        onUpdate={(templateId) => onUpdate(templateId, selectedSource.id)} />)}
     </ul> : (!problem || history) && <div role="status" className="desktop-my-shares-empty">
       {activity || !history ? <>
         <LoaderCircle size={22} className="motion-safe:animate-spin" />

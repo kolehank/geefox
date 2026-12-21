@@ -1,0 +1,91 @@
+name: Validate Template PR
+
+on:
+  pull_request:
+    paths:
+      - "templates/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate changed templates
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { existsSync, readFileSync, statSync } from "node:fs";
+          import { execSync } from "node:child_process";
+
+          const LIMITS = {
+            "manifest.json": 8 * 1024,
+            "workflow.gflow.json": 2 * 1024 * 1024,
+            "README.md": 48 * 1024,
+            "icon.webp": 256 * 1024,
+            "icon.png": 256 * 1024,
+          };
+          const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,95}$/i;
+          const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+          const diffOutput = execSync(`git diff --name-only --diff-filter=ACMR "${process.env.BASE_SHA}" "${process.env.HEAD_SHA}" -- templates/`).toString("utf8");
+          const changedIds = new Set();
+          for (const file of diffOutput.split("\n").map((s) => s.trim()).filter(Boolean)) {
+            const parts = file.split("/");
+            if (parts.length < 3 || parts[0] !== "templates") {
+              throw new Error(`Invalid path inside templates/: ${file}`);
+            }
+            if (!ID_PATTERN.test(parts[1])) {
+              throw new Error(`Invalid template id: ${parts[1]}`);
+            }
+            changedIds.add(parts[1]);
+          }
+
+          if (!changedIds.size) {
+            console.log("No template files added or modified.");
+            process.exit(0);
+          }
+
+          for (const id of changedIds) {
+            const dir = `templates/${id}`;
+            for (const required of ["manifest.json", "workflow.gflow.json", "README.md"]) {
+              const p = `${dir}/${required}`;
+              if (!existsSync(p)) throw new Error(`${id}: missing required file ${required}`);
+              const size = statSync(p).size;
+              if (size > LIMITS[required]) throw new Error(`${id}: ${required} exceeds ${LIMITS[required]} bytes`);
+            }
+            const manifest = JSON.parse(readFileSync(`${dir}/manifest.json`, "utf8"));
+            if (manifest.id !== id) throw new Error(`${id}: manifest.id (${manifest.id}) must match directory name`);
+            if (!manifest.title || typeof manifest.title !== "string") throw new Error(`${id}: missing title`);
+            if (!manifest.author || typeof manifest.author !== "string") throw new Error(`${id}: missing author`);
+            if (!SEMVER.test(manifest.version)) throw new Error(`${id}: invalid semver version (${manifest.version})`);
+            if (manifest.icon) {
+              if (!["icon.webp", "icon.png"].includes(manifest.icon)) {
+                throw new Error(`${id}: icon must be icon.webp or icon.png`);
+              }
+              const iconPath = `${dir}/${manifest.icon}`;
+              if (!existsSync(iconPath)) throw new Error(`${id}: declared icon ${manifest.icon} does not exist`);
+              if (statSync(iconPath).size > LIMITS[manifest.icon]) {
+                throw new Error(`${id}: ${manifest.icon} exceeds ${LIMITS[manifest.icon]} bytes`);
+              }
+            }
+            const workflow = JSON.parse(readFileSync(`${dir}/workflow.gflow.json`, "utf8"));
+            if (workflow?.version !== "1.0" || !Array.isArray(workflow.nodes) || !Array.isArray(workflow.edges) || workflow.nodes.length === 0) {
+              throw new Error(`${id}: workflow.gflow.json must be a valid v1.0 workflow with at least one node`);
+            }
+            console.log(`Validated ${id} v${manifest.version}`);
+          }
+          EOF

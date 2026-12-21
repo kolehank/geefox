@@ -1,6 +1,60 @@
 import type { GFlowWorkflow } from "@/protocol/types";
 import type { TemplateConfigBinding, TemplateProfileParam } from "../template-bindings.mjs";
 
+export type TemplatePublishMode = "pr" | "direct";
+export type TemplateRecordPublishMode = "intake" | "pr" | "direct";
+
+export interface TemplateCommunitySource {
+  id: string;
+  name: string;
+  owner: string;
+  repo: string;
+  branch?: string;
+  description?: string;
+  homepage?: string;
+  isOfficial?: boolean;
+  defaultPublishMode: TemplatePublishMode;
+  createdAt?: string;
+}
+
+export interface TemplateCommunitySourceState {
+  activeSourceId: string;
+  sources: TemplateCommunitySource[];
+}
+
+export interface TemplateCommunityInspection {
+  owner: string;
+  repo: string;
+  defaultBranch: string;
+  branch: string;
+  isFork: boolean;
+  isOfficial: boolean;
+  canPush: boolean;
+  hasPagesIndex: boolean;
+  name: string;
+  description: string;
+  homepage: string;
+  defaultPublishMode: TemplatePublishMode;
+}
+
+export interface TemplateCommunitySaveInput {
+  id?: string;
+  repoInput: string;
+  name?: string;
+  branch?: string;
+  description?: string;
+  homepage?: string;
+  defaultPublishMode: TemplatePublishMode;
+  activate?: boolean;
+}
+
+export interface TemplateRepoCapabilities {
+  sourceId: string;
+  isOfficial: boolean;
+  canPush: boolean;
+  defaultBranch: string;
+}
+
 export const TEMPLATE_CATEGORIES = [
   { value: "web-scraping", label: "网页采集" },
   { value: "browser-automation", label: "浏览器自动化" },
@@ -14,6 +68,7 @@ export function templateCategoryLabel(category: string) {
 
 export interface TemplateDraft {
   id: string;
+  sourceId?: string;
   title: string;
   description: string;
   category: string;
@@ -59,6 +114,8 @@ export interface TemplateSubmission {
   url: string;
   prNumber?: number;
   code?: string;
+  publishMode?: TemplateRecordPublishMode;
+  commitSha?: string;
 }
 
 export interface TemplateShareFailure {
@@ -81,25 +138,37 @@ export interface TemplateShareRecord {
   operation?: "update";
   templateId?: string;
   code?: string;
+  publishMode?: TemplateRecordPublishMode;
+  commitSha?: string;
 }
 
 export interface TemplateShareHistory {
   account: GitHubAccount | null;
   records: TemplateShareRecord[];
+  sourceId?: string;
 }
 
 type Result<T> = Promise<T | TemplateShareFailure>;
 
+export interface TemplateSourcesBridge {
+  list(): Result<TemplateCommunitySourceState>;
+  setActive(sourceId: string): Result<TemplateCommunitySourceState>;
+  save(input: TemplateCommunitySaveInput): Result<TemplateCommunitySourceState & { source: TemplateCommunitySource }>;
+  remove(sourceId: string): Result<TemplateCommunitySourceState>;
+  inspect(repoInput: string, branch?: string): Result<TemplateCommunityInspection>;
+}
+
 export interface TemplateSharingBridge {
   status(): Result<{ configured: boolean; account: GitHubAccount | null }>;
-  history(): Result<TemplateShareHistory>;
-  refreshHistory(): Result<TemplateShareHistory>;
-  updateTargets(workflow?: GFlowWorkflow): Result<{ templates: TemplateUpdateOption[]; suggestedId?: string }>;
-  loadUpdate(templateId: string): Result<TemplateUpdateTarget>;
+  history(sourceId?: string): Result<TemplateShareHistory>;
+  refreshHistory(sourceId?: string): Result<TemplateShareHistory>;
+  updateTargets(workflow?: GFlowWorkflow, sourceId?: string): Result<{ templates: TemplateUpdateOption[]; suggestedId?: string }>;
+  loadUpdate(templateId: string, sourceId?: string): Result<TemplateUpdateTarget>;
+  repoCapabilities(sourceId?: string): Result<TemplateRepoCapabilities>;
   authorize(zh: boolean): Result<{ account: GitHubAccount }>;
   cancelAuthorization(): Result<Record<string, never>>;
   disconnect(): Result<Record<string, never>>;
   prepare(draft: TemplateDraft): Result<TemplatePreview>;
-  submit(id: string, login: string): Result<TemplateSubmission>;
+  submit(id: string, login: string, options?: { sourceId?: string; publishMode?: TemplatePublishMode }): Result<TemplateSubmission>;
   discard(id: string): Result<Record<string, never>>;
 }

@@ -33,4 +33,12 @@ export const TEMPLATE_SHARING_ERRORS: Record<string, string> = {
   update_forbidden: "只有模板的原作者可以提交更新，请连接原投稿的 GitHub 账号。",
   update_unavailable: "暂时无法读取模板的正式版本，请重试。",
   update_branch_changed: "上一次审核分支包含维护者的修改，请联系模板社区维护者处理后再试。",
+  invalid_source: "请输入有效的 GitHub 仓库地址（例如 owner/repo 或 https://github.com/owner/repo）。",
+  source_not_found: "未找到该 GitHub 仓库，请检查仓库地址或确认仓库为公开仓库。",
+  source_private_unsupported: "暂不支持私有仓库，请将模板社区仓库设为公开（Public）。",
+  source_branch_not_found: "该仓库中未找到指定分支，请检查分支名称。",
+  source_duplicate: "该模板社区源已存在。",
+  direct_push_denied: "当前 GitHub 账号对该仓库没有写入权限，请切换为「提交 PR」。",
+  direct_push_conflict: "目标分支已有新提交，请刷新后重试。",
+  branch_protected: "目标分支已开启保护规则禁止直接推送，可改用「提交 PR」发布。",
 };

@@ -4345,3 +4345,41 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
   gap: 6px;
   padding-top: 6px;
 }
+
+/* Page-size select for StudioPagination (upstream v0.0.8) */
+.gf-pagination-size-select.arco-select {
+  width: 98px;
+  flex: none;
+  margin-right: 4px;
+}
+.gf-pagination-size-select.arco-select .arco-select-view {
+  height: 30px;
+  min-height: 30px;
+  line-height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+.gf-pagination-size-select.arco-select .arco-select-view-value {
+  line-height: 28px;
+  font-size: 12px;
+}
+.gf-pagination.is-compact .gf-pagination-size-select.arco-select {
+  width: 88px;
+  margin-right: 2px;
+}
+.gf-pagination.is-compact .gf-pagination-size-select.arco-select .arco-select-view {
+  height: 26px;
+  min-height: 26px;
+  line-height: 24px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.gf-pagination.is-compact .gf-pagination-size-select.arco-select .arco-select-view-value {
+  line-height: 24px;
+  font-size: 11.5px;
+}
